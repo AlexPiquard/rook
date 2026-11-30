@@ -11,3 +11,4 @@ crates/rook-gtk/src/config.rs
 .flatpak-builder/
 result
 .direnv
+mise.toml
