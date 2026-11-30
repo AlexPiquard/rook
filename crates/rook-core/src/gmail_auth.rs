@@ -3,7 +3,7 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 use oauth2::{
-    AuthorizationCode, AuthUrl, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge, RedirectUrl,
+    AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge, RedirectUrl,
     RefreshToken, Scope, TokenResponse, TokenUrl, basic::BasicClient,
 };
 use serde::Deserialize;
@@ -30,7 +30,10 @@ pub struct GmailMessage {
 
 /// Full OAuth2 flow: requires a Google OAuth client of type "Desktop" (id + secret from the
 /// JSON downloaded in the console)
-pub async fn gmail_oauth(client_id: &str, client_secret: &str) -> Result<GmailSession, Box<dyn Error>> {
+pub async fn gmail_oauth(
+    client_id: &str,
+    client_secret: &str,
+) -> Result<GmailSession, Box<dyn Error>> {
     // Ephemeral port: Google accepts any port on 127.0.0.1 for "Desktop" clients
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
     let port = listener.local_addr()?.port();
