@@ -8,3 +8,8 @@ repos:
         entry: cargo fmt --all -- --check
         language: system
         pass_filenames: false
+      - id: cargo-test
+        name: cargo test
+        entry: cargo test
+        language: system
+        pass_filenames: false
