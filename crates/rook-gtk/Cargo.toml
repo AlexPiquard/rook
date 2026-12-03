@@ -13,6 +13,6 @@ path = 'src/main.rs'
 
 [dependencies]
 rook-core = { path = "../rook-core/" }
-gettext-rs = { version = "0.8.0", features = ["gettext-system"] }
+gettext-rs = { version = "0.9.0", features = ["gettext-system"] }
 relm4 = { version = "0.11.0", features = ["libadwaita", "gnome_50"] }
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
