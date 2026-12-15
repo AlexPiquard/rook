@@ -16,3 +16,8 @@ publish = false
 
 [profile.release]
 lto = true
+
+[workspace.dependencies]
+tokio = "1.54.1"
+tracing = "0.1.44"
+anyhow = "1.0.105"

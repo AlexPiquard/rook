@@ -1,21 +1,39 @@
 use gettextrs::gettext;
 use relm4::{
-    Component, ComponentParts, ComponentSender, SimpleComponent,
+    AsyncComponentSender, Component, ComponentController, Controller,
     actions::{AccelsPlus, RelmAction, RelmActionGroup},
-    adw, gtk, main_application,
+    adw,
+    component::{AsyncComponent, AsyncComponentParts},
+    gtk::{self, glib::object::Cast},
+    main_application,
 };
 
 use gtk::prelude::{ApplicationExt, GtkWindowExt, OrientableExt, SettingsExt, WidgetExt};
 use gtk::{gio, glib};
+use rook_core::session::SessionStore;
 
-use crate::config::{APP_ID, PROFILE};
-use crate::modals::{about::AboutDialog, shortcuts::ShortcutsDialog};
+use crate::modals::{about::AboutDialog, connect::DialogOutput, shortcuts::ShortcutsDialog};
+use crate::{client, modals::connect::ConnectDialog};
+use crate::{
+    config::{APP_ID, PROFILE},
+    modals::connect::DialogMsg,
+};
 
-pub(super) struct App {}
+pub(super) struct App {
+    status: String,
+    mail_titles: Vec<String>,
+    connect_dialog: Controller<ConnectDialog>,
+    session_store: SessionStore,
+}
 
 #[derive(Debug)]
 pub(super) enum AppMsg {
     Quit,
+    AskConnect,
+    ConnectClient(String),
+    FetchSession(String),
+    MailsLoaded(Vec<String>),
+    ConnectionFailed(String),
 }
 
 relm4::new_action_group!(pub(super) WindowActionGroup, "win");
@@ -24,12 +42,13 @@ relm4::new_stateless_action!(pub(super) ShortcutsAction, WindowActionGroup, "sho
 relm4::new_stateless_action!(AboutAction, WindowActionGroup, "about");
 relm4::new_stateless_action!(QuitAction, WindowActionGroup, "quit");
 
-#[relm4::component(pub)]
-impl SimpleComponent for App {
+#[relm4::component(pub async)]
+impl AsyncComponent for App {
     type Init = ();
     type Input = AppMsg;
     type Output = ();
     type Widgets = AppWidgets;
+    type CommandOutput = ();
 
     menu! {
         primary_menu: {
@@ -66,22 +85,68 @@ impl SimpleComponent for App {
                     }
                 },
 
-                gtk::Label {
-                    set_label: "Hello world!",
-                    add_css_class: "title-header",
+                gtk::Box {
+                    set_orientation: gtk::Orientation::Horizontal,
                     set_vexpand: true,
+
+                    gtk::ScrolledWindow {
+                        set_vexpand: true,
+                        set_hexpand: true,
+
+                        #[name = "mail_list"]
+                        gtk::ListBox {
+                            set_selection_mode: gtk::SelectionMode::None,
+                        },
+                    },
+
+                    gtk::Box {
+                        set_orientation: gtk::Orientation::Vertical,
+                        set_hexpand: true,
+
+                        #[name = "connect_label"]
+                        gtk::Label {
+                            #[watch]
+                            set_label: &model.status,
+                            set_wrap: true,
+                            set_xalign: 0.0,
+                            set_margin_top: 12,
+                            set_margin_start: 12,
+                            set_margin_end: 12,
+                        },
+                    },
                 }
             }
 
         }
     }
 
-    fn init(
+    async fn init(
         _init: Self::Init,
         root: Self::Root,
-        sender: ComponentSender<Self>,
-    ) -> ComponentParts<Self> {
-        let model = Self {};
+        sender: AsyncComponentSender<Self>,
+    ) -> AsyncComponentParts<Self> {
+        let connect_dialog = ConnectDialog::builder().launch(()).forward(
+            sender.input_sender(),
+            |output| match output {
+                DialogOutput::Connect(client_name) => AppMsg::ConnectClient(client_name),
+            },
+        );
+
+        let session_store = match SessionStore::load(glib::user_data_dir()).await {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::error!("failed to load sessions: {e:#}");
+                SessionStore::default(glib::user_data_dir())
+            }
+        };
+
+        let model = Self {
+            status: "Connect to see your emails".into(),
+            mail_titles: Vec::new(),
+            connect_dialog,
+            session_store,
+        };
+
         let widgets = view_output!();
 
         let app = root.application().unwrap();
@@ -95,8 +160,9 @@ impl SimpleComponent for App {
             AboutDialog::builder().launch(()).detach();
         });
 
+        let quit_sender = sender.clone();
         let quit_action = RelmAction::<QuitAction>::new_stateless(move |_| {
-            sender.input(AppMsg::Quit);
+            quit_sender.input(AppMsg::Quit);
         });
 
         // Connect action with hotkeys
@@ -109,12 +175,66 @@ impl SimpleComponent for App {
 
         widgets.load_window_size();
 
-        ComponentParts { model, widgets }
+        let tx = sender.input_sender().clone();
+        if let Some(active_session) = model.session_store.active() {
+            let _ = tx.send(AppMsg::FetchSession(active_session.name().to_string()));
+        } else {
+            let _ = tx.send(AppMsg::AskConnect);
+        }
+
+        AsyncComponentParts { model, widgets }
     }
 
-    fn update(&mut self, message: Self::Input, _sender: ComponentSender<Self>) {
+    async fn update(
+        &mut self,
+        message: Self::Input,
+        sender: AsyncComponentSender<Self>,
+        root: &Self::Root,
+    ) {
         match message {
             AppMsg::Quit => main_application().quit(),
+            AppMsg::AskConnect => self
+                .connect_dialog
+                .emit(DialogMsg::Open(root.clone().upcast())),
+            AppMsg::ConnectClient(client_name) => {
+                self.status = format!("Connecting to {client_name}...");
+
+                // TODO: handle errors
+                let session = client::connect_client(&client_name).await.unwrap();
+                let session = self.session_store.add_session(session).await.unwrap();
+                client::fetch_email_subjects(sender.input_sender().clone(), session.clone());
+            }
+            AppMsg::FetchSession(session_name) => {
+                self.status = format!("Fetching emails for {session_name} session...");
+
+                let Some(session) = self.session_store.get(&session_name) else {
+                    tracing::error!(
+                        "failed to fetch session {session_name}: no session with that name"
+                    );
+                    return;
+                };
+                client::fetch_email_subjects(sender.input_sender().clone(), session.clone());
+            }
+            AppMsg::MailsLoaded(titles) => {
+                self.mail_titles = titles;
+                self.status = format!("{} emails", self.mail_titles.len());
+            }
+            AppMsg::ConnectionFailed(error) => {
+                tracing::error!("gmail connection failed: {error}");
+                self.status = format!("Connection failed: {error}");
+            }
+        }
+    }
+
+    fn post_view() {
+        widgets.mail_list.remove_all();
+        for title in &model.mail_titles {
+            let label = gtk::Label::new(Some(title));
+            label.set_wrap(true);
+            label.set_xalign(0.0);
+            label.set_margin_top(4);
+            label.set_margin_bottom(4);
+            widgets.mail_list.append(&label);
         }
     }
 

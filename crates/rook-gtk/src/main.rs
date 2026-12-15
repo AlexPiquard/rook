@@ -1,7 +1,10 @@
 #[rustfmt::skip]
 mod config;
 mod app;
+mod client;
 mod modals;
+
+use std::sync::OnceLock;
 
 use config::{APP_ID, GETTEXT_PACKAGE, LOCALEDIR, RESOURCES_FILE};
 use gettextrs::LocaleCategory;
@@ -10,9 +13,14 @@ use gtk::{gio, glib};
 use relm4::{RelmApp, gtk, main_application};
 
 use app::App;
+use tokio::runtime::Runtime;
 
 use crate::config::{APP_NAME, PATH_ID};
 
+pub(crate) fn runtime() -> &'static Runtime {
+    static RT: OnceLock<Runtime> = OnceLock::new();
+    RT.get_or_init(|| Runtime::new().expect("runtime should create"))
+}
 relm4::new_action_group!(AppActionGroup, "app");
 relm4::new_stateless_action!(QuitAction, AppActionGroup, "quit");
 
@@ -60,5 +68,5 @@ fn main() {
     app.set_resource_base_path(Some(*PATH_ID));
 
     let app = RelmApp::from_app(app);
-    app.visible_on_activate(false).run::<App>(());
+    app.visible_on_activate(false).run_async::<App>(());
 }
