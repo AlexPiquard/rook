@@ -1,16 +1,3 @@
-//! Generic credential storage backed by the OS keyring.
-//!
-//! Each account maps to one keyring entry (`service = "rook"`, `user = account`),
-//! so account names like `"gmail:me@gmail.com"`, `"outlook:me@outlook.com"`
-//! or `"imap:me@gmail.com"` all work. `OAuth` fits any OAuth2 provider,
-//! `Password` covers plain logins (IMAP/SMTP...).
-//!
-//! On Linux the backend is keyutils + Secret Service (gnome-keyring/KWallet).
-//! Tests use the keyring mock backend so they never touch real secrets; the
-//! store keeps one `Entry` per account, which the mock needs to hold state.
-
-use std::sync::LazyLock;
-
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -27,22 +14,6 @@ pub enum StoredCredential {
     Password(String),
 }
 
-pub(crate) static CREDENTIAL_STORE: LazyLock<CredentialStore> = LazyLock::new(CredentialStore::new);
-
-pub(crate) async fn get_credentials(account: &str) -> Result<Option<StoredCredential>> {
-    CREDENTIAL_STORE.get(account).await
-}
-
-pub(crate) async fn store_credentials(account: &str, cred: StoredCredential) -> Result<()> {
-    CREDENTIAL_STORE.set(account, cred).await
-}
-
-pub(crate) async fn remove_credentials(account: &str) -> Result<()> {
-    CREDENTIAL_STORE.remove(account).await
-}
-
-/// Key-value store over keyring entries; one `Entry` per account is cached so
-/// the value survives reloads within the store's lifetime.
 pub struct CredentialStore {
     keyring: tokio::sync::OnceCell<oo7::Keyring>,
 }
@@ -80,7 +51,7 @@ impl CredentialStore {
     pub async fn set(&self, account: &str, cred: StoredCredential) -> Result<()> {
         let password = serde_json::to_string(&cred)?;
         self.with_entry(account, async |keyring, attributes| {
-            match keyring
+            keyring
                 .create_item(
                     &format!("Rook - {account}"),
                     attributes,
@@ -88,11 +59,7 @@ impl CredentialStore {
                     true,
                 )
                 .await
-            {
-                Ok(()) => Ok(()),
-                // TODO: simplify this ? just change the error without the match?
-                Err(e) => Err(e.into()),
-            }
+                .map_err(anyhow::Error::msg)
         })
         .await
     }

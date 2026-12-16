@@ -10,7 +10,7 @@ use relm4::{
 
 use gtk::prelude::{ApplicationExt, GtkWindowExt, OrientableExt, SettingsExt, WidgetExt};
 use gtk::{gio, glib};
-use rook_core::session::SessionStore;
+use rook_core::session::{Session, SessionStore};
 
 use crate::modals::{about::AboutDialog, connect::DialogOutput, shortcuts::ShortcutsDialog};
 use crate::{client, modals::connect::ConnectDialog};
@@ -32,6 +32,10 @@ pub(super) enum AppMsg {
     AskConnect,
     ConnectClient(String),
     FetchSession(String),
+    RefreshSession {
+        name: String,
+        reply: tokio::sync::oneshot::Sender<anyhow::Result<Session>>,
+    },
     MailsLoaded(Vec<String>),
     ConnectionFailed(String),
 }
@@ -214,6 +218,18 @@ impl AsyncComponent for App {
                     return;
                 };
                 client::fetch_email_subjects(sender.input_sender().clone(), session.clone());
+            }
+            AppMsg::RefreshSession { name, reply } => {
+                let res = async {
+                    self.session_store.refresh_session(&name).await?;
+                    Ok(self
+                        .session_store
+                        .get(&name)
+                        .expect("session should exist")
+                        .clone())
+                }
+                .await;
+                let _ = reply.send(res);
             }
             AppMsg::MailsLoaded(titles) => {
                 self.mail_titles = titles;

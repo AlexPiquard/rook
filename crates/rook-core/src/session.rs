@@ -8,12 +8,17 @@ use oauth2::{ClientId, ClientSecret, RefreshToken, TokenResponse, TokenUrl, basi
 use rand::RngExt;
 use tokio::fs;
 
-use crate::secrets::{self, StoredCredential};
+use crate::{
+    clients,
+    secrets::{CredentialStore, StoredCredential},
+};
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct SessionStore {
     #[serde(skip)]
     file_path: PathBuf,
+    #[serde(skip)]
+    creds: CredentialStore,
     active: Option<String>,
     sessions: HashMap<String, Session>,
 }
@@ -33,6 +38,7 @@ impl SessionStore {
     pub fn default(file_path: PathBuf) -> SessionStore {
         SessionStore {
             file_path,
+            creds: CredentialStore::new(),
             active: None,
             sessions: HashMap::new(),
         }
@@ -45,7 +51,8 @@ impl SessionStore {
         let content = fs::read_to_string(path).await?;
         let mut store: SessionStore = serde_json::from_str(&content)?;
         for session in store.sessions.values_mut() {
-            session.load_credentials().await?;
+            let session_creds = store.creds.get(&session.name).await?;
+            session.load_credentials(session_creds).await?;
         }
 
         Ok(Some(store))
@@ -61,7 +68,9 @@ impl SessionStore {
     }
 
     pub async fn add_session(&mut self, session: Session) -> Result<&Session> {
-        secrets::store_credentials(&session.name, session.to_credential()).await?;
+        self.creds
+            .set(&session.name, session.to_credential())
+            .await?;
         let name = session.name.clone();
         self.sessions.insert(name.clone(), session);
         if self.active.is_none() {
@@ -69,6 +78,16 @@ impl SessionStore {
         }
         self.save_to_disk().await?;
         Ok(self.sessions.get(&name).unwrap())
+    }
+
+    pub async fn refresh_session(&mut self, name: &str) -> Result<()> {
+        let session_creds = {
+            let session = self.get_mut(name).context("session not found")?;
+            let client = clients::from_session(session);
+            session.refresh(client.token_url().to_owned()).await?;
+            session.to_credential()
+        };
+        self.creds.set(name, session_creds).await
     }
 
     pub fn from_client(&self, client_name: &str) -> Vec<&Session> {
@@ -92,6 +111,10 @@ impl SessionStore {
 
     pub fn get(&self, name: &str) -> Option<&Session> {
         self.sessions.get(name)
+    }
+
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut Session> {
+        self.sessions.get_mut(name)
     }
 
     pub fn has_active(&self) -> bool {
@@ -156,7 +179,7 @@ impl Session {
         &self.access_token
     }
 
-    pub async fn refresh(&mut self, token_url: String) -> Result<()> {
+    async fn refresh(&mut self, token_url: String) -> Result<()> {
         let refresh_token = self
             .refresh_token
             .clone()
@@ -169,10 +192,9 @@ impl Session {
             .request_async(&reqwest::Client::new())
             .await?;
         self.access_token = token.access_token().secret().clone();
-        secrets::store_credentials(&self.name, self.to_credential()).await
+        Ok(())
     }
 
-    /// Converts the session into a storage credential (see `crate::secrets`).
     pub fn to_credential(&self) -> StoredCredential {
         StoredCredential::OAuth {
             client_name: self.client_name.clone(),
@@ -183,14 +205,14 @@ impl Session {
         }
     }
 
-    async fn load_credentials(&mut self) -> Result<()> {
+    async fn load_credentials(&mut self, creds: Option<StoredCredential>) -> Result<()> {
         let Some(StoredCredential::OAuth {
             client_name,
             client_id,
             client_secret,
             access_token,
             refresh_token,
-        }) = secrets::get_credentials(&self.name).await?
+        }) = creds
         else {
             anyhow::bail!("unimplemented password session load");
         };

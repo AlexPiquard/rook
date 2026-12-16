@@ -17,10 +17,6 @@ pub trait MailClient: Send + Sync {
     async fn list_messages(&self, session: &Session, limit: usize) -> Result<Vec<Email>>;
 
     async fn auth(&self, client_id: &str, client_secret: &str) -> Result<Session>;
-
-    async fn refresh(&self, session: &mut Session) -> Result<()> {
-        session.refresh(self.token_url().to_string()).await
-    }
 }
 
 pub static GMAIL: gmail::GmailClient = gmail::GmailClient;
