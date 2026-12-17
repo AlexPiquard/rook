@@ -1,3 +1,4 @@
+use anyhow::Result;
 use gettextrs::gettext;
 use relm4::{
     AsyncComponentSender, Component, ComponentController, Controller,
@@ -32,12 +33,14 @@ pub(super) enum AppMsg {
     AskConnect,
     ConnectClient(String),
     FetchSession(String),
-    RefreshSession {
-        name: String,
-        reply: tokio::sync::oneshot::Sender<anyhow::Result<Session>>,
-    },
+}
+
+#[derive(Debug)]
+pub(super) enum AppCmd {
     MailsLoaded(Vec<String>),
     ConnectionFailed(String),
+    RefreshedSession(Session),
+    ClientConnected(Session),
 }
 
 relm4::new_action_group!(pub(super) WindowActionGroup, "win");
@@ -52,7 +55,7 @@ impl AsyncComponent for App {
     type Input = AppMsg;
     type Output = ();
     type Widgets = AppWidgets;
-    type CommandOutput = ();
+    type CommandOutput = AppCmd;
 
     menu! {
         primary_menu: {
@@ -202,11 +205,7 @@ impl AsyncComponent for App {
                 .emit(DialogMsg::Open(root.clone().upcast())),
             AppMsg::ConnectClient(client_name) => {
                 self.status = format!("Connecting to {client_name}...");
-
-                // TODO: handle errors
-                let session = client::connect_client(&client_name).await.unwrap();
-                let session = self.session_store.add_session(session).await.unwrap();
-                client::fetch_email_subjects(sender.input_sender().clone(), session.clone());
+                client::connect_and_fetch_email_subjects(sender, client_name);
             }
             AppMsg::FetchSession(session_name) => {
                 self.status = format!("Fetching emails for {session_name} session...");
@@ -217,27 +216,31 @@ impl AsyncComponent for App {
                     );
                     return;
                 };
-                client::fetch_email_subjects(sender.input_sender().clone(), session.clone());
+                client::fetch_email_subjects(sender, session.clone());
             }
-            AppMsg::RefreshSession { name, reply } => {
-                let res = async {
-                    self.session_store.refresh_session(&name).await?;
-                    Ok(self
-                        .session_store
-                        .get(&name)
-                        .expect("session should exist")
-                        .clone())
-                }
-                .await;
-                let _ = reply.send(res);
-            }
-            AppMsg::MailsLoaded(titles) => {
+        }
+    }
+
+    async fn update_cmd(
+        &mut self,
+        message: Self::CommandOutput,
+        _: AsyncComponentSender<Self>,
+        _: &Self::Root,
+    ) {
+        match message {
+            AppCmd::MailsLoaded(titles) => {
                 self.mail_titles = titles;
                 self.status = format!("{} emails", self.mail_titles.len());
             }
-            AppMsg::ConnectionFailed(error) => {
-                tracing::error!("gmail connection failed: {error}");
+            AppCmd::ConnectionFailed(error) => {
+                tracing::error!("Connection failed: {error}");
                 self.status = format!("Connection failed: {error}");
+            }
+            AppCmd::RefreshedSession(session) => {
+                self.save_session(session, false);
+            }
+            AppCmd::ClientConnected(session) => {
+                self.save_session(session, true);
             }
         }
     }
@@ -256,6 +259,21 @@ impl AsyncComponent for App {
 
     fn shutdown(&mut self, widgets: &mut Self::Widgets, _output: relm4::Sender<Self::Output>) {
         widgets.save_window_size().unwrap();
+    }
+}
+
+impl App {
+    fn save_session(&mut self, session: Session, save_store: bool) {
+        self.session_store.upsert_session(session.clone());
+        let store = self.session_store.clone();
+        relm4::spawn(async move {
+            if save_store && let Err(e) = store.save().await {
+                tracing::error!("failed to save session: {e:#}");
+            }
+            if let Err(e) = store.persist_creds(&session).await {
+                tracing::error!("failed to persist new session: {e:#}");
+            }
+        });
     }
 }
 

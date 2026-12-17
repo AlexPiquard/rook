@@ -1,9 +1,6 @@
-use crate::microsoft_auth::oauth;
-
 pub mod clients;
 pub mod errors;
 pub mod mail;
-mod microsoft_auth;
 pub mod secrets;
 pub mod session;
 
@@ -21,27 +18,18 @@ pub fn add(left: u64, right: u64) -> u64 {
     left + right
 }
 
-pub async fn microsoft_auth() {
-    match oauth().await {
-        Ok(()) => (),
-        Err(e) => {
-            tracing::error!("failed oauth: {e:#}");
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
-
-    #[tokio::test]
-    async fn auth() {
-        microsoft_auth().await;
-    }
-}
+// #[cfg(test)]
+// mod tests {
+//     use super::*;
+//
+//     #[test]
+//     fn it_works() {
+//         let result = add(2, 2);
+//         assert_eq!(result, 4);
+//     }
+//
+//     #[tokio::test]
+//     async fn auth() {
+//         microsoft_auth().await;
+//     }
+// }

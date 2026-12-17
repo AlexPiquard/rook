@@ -1,6 +1,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result};
@@ -8,48 +9,35 @@ use oauth2::{ClientId, ClientSecret, RefreshToken, TokenResponse, TokenUrl, basi
 use rand::RngExt;
 use tokio::fs;
 
-use crate::{
-    clients,
-    secrets::{CredentialStore, StoredCredential},
-};
+use crate::secrets::{CredentialStore, StoredCredential};
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct SessionStore {
     #[serde(skip)]
     file_path: PathBuf,
     #[serde(skip)]
-    creds: CredentialStore,
+    creds: Arc<CredentialStore>,
     active: Option<String>,
     sessions: HashMap<String, Session>,
 }
 
 impl SessionStore {
-    async fn save_to_disk(&self) -> Result<()> {
-        if let Some(parent) = self.file_path.parent() {
-            fs::create_dir_all(parent).await?;
-        }
-        let json = serde_json::to_string_pretty(&self)?;
-        let tmp = self.file_path.with_extension("json.tmp");
-        fs::write(&tmp, json).await?;
-        fs::rename(&tmp, &self.file_path).await?;
-        Ok(())
-    }
-
     pub fn default(file_path: PathBuf) -> SessionStore {
         SessionStore {
             file_path,
-            creds: CredentialStore::new(),
+            creds: Arc::new(CredentialStore::new()),
             active: None,
             sessions: HashMap::new(),
         }
     }
 
-    async fn load_from_disk(path: &Path) -> Result<Option<SessionStore>> {
+    async fn load_file(path: &Path) -> Result<Option<SessionStore>> {
         if !path.exists() {
             return Ok(None);
         }
         let content = fs::read_to_string(path).await?;
         let mut store: SessionStore = serde_json::from_str(&content)?;
+        store.file_path = path.to_owned();
         for session in store.sessions.values_mut() {
             let session_creds = store.creds.get(&session.name).await?;
             session.load_credentials(session_creds).await?;
@@ -60,34 +48,41 @@ impl SessionStore {
 
     pub async fn load(data_dir: PathBuf) -> Result<SessionStore> {
         let file_path = data_dir.join("rook/sessions.json");
-        match Self::load_from_disk(&file_path).await {
+        match Self::load_file(&file_path).await {
             Ok(Some(s)) => Ok(s),
             Ok(None) => Ok(Self::default(file_path)),
             Err(e) => Err(e),
         }
     }
 
-    pub async fn add_session(&mut self, session: Session) -> Result<&Session> {
-        self.creds
-            .set(&session.name, session.to_credential())
-            .await?;
-        let name = session.name.clone();
-        self.sessions.insert(name.clone(), session);
+    pub fn upsert_session(&mut self, session: Session) -> &Session {
+        let name = session.name().to_owned();
         if self.active.is_none() {
             self.active = Some(name.clone());
         }
-        self.save_to_disk().await?;
-        Ok(self.sessions.get(&name).unwrap())
+
+        if let Some(s) = self.get_mut(&name) {
+            *s = session;
+        } else {
+            self.sessions.insert(name.clone(), session);
+        }
+
+        self.sessions.get(&name).unwrap()
     }
 
-    pub async fn refresh_session(&mut self, name: &str) -> Result<()> {
-        let session_creds = {
-            let session = self.get_mut(name).context("session not found")?;
-            let client = clients::from_session(session);
-            session.refresh(client.token_url().to_owned()).await?;
-            session.to_credential()
-        };
-        self.creds.set(name, session_creds).await
+    pub async fn persist_creds(&self, session: &Session) -> Result<()> {
+        self.creds.set(&session.name, session.to_credential()).await
+    }
+
+    pub async fn save(&self) -> Result<()> {
+        if let Some(parent) = self.file_path.parent() {
+            fs::create_dir_all(parent).await?;
+        }
+        let json = serde_json::to_string_pretty(&self)?;
+        let tmp = self.file_path.with_extension("json.tmp");
+        fs::write(&tmp, json).await?;
+        fs::rename(&tmp, &self.file_path).await?;
+        Ok(())
     }
 
     pub fn from_client(&self, client_name: &str) -> Vec<&Session> {
@@ -179,7 +174,7 @@ impl Session {
         &self.access_token
     }
 
-    async fn refresh(&mut self, token_url: String) -> Result<()> {
+    pub async fn refresh(&mut self, token_url: String) -> Result<()> {
         let refresh_token = self
             .refresh_token
             .clone()
@@ -187,6 +182,7 @@ impl Session {
         let client = BasicClient::new(ClientId::new(self.client_id.clone()))
             .set_client_secret(ClientSecret::new(self.client_secret.clone()))
             .set_token_uri(TokenUrl::new(token_url)?);
+        // TODO: reqwest timeout
         let token = client
             .exchange_refresh_token(&RefreshToken::new(refresh_token))
             .request_async(&reqwest::Client::new())

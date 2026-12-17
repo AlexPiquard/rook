@@ -28,7 +28,7 @@ impl Component for ConnectDialog {
         adw::AlertDialog {
             set_heading: Some("Connect Gmail"),
             set_body: "Sign in with your Google account to list your emails.",
-            add_response: ("connect", "Connect Gmail"),
+            add_response: ("gmail", "Connect Gmail"),
             set_default_response: Some("gmail"),
             set_close_response: "cancel",
         }

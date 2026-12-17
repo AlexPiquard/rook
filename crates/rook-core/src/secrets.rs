@@ -42,7 +42,6 @@ impl CredentialStore {
             } else {
                 None
             };
-            keyring.lock().await?;
             Ok(pass)
         })
         .await
