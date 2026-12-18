@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use relm4::{AsyncComponentSender, Sender};
+use rook_core::mail::Email;
 use std::pin::Pin;
 
 use rook_core::clients::{self};
@@ -12,24 +13,24 @@ type BoxFut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
 /// Fetches the latest mail subjects in a background thread and sends the
 /// result (or the error) back to the UI.
-pub fn fetch_email_subjects(sender: AsyncComponentSender<App>, session: Session) {
+pub fn fetch_email_list(sender: AsyncComponentSender<App>, session: Session) {
     command(&sender, session, |tx, mut session| async move {
-        match fetch_subjects(&tx, &mut session).await {
-            Ok(titles) => AppCmd::MailsLoaded(titles),
+        match fetch_emails(&tx, &mut session).await {
+            Ok(list) => AppCmd::MailsLoaded(list),
             Err(e) => AppCmd::ConnectionFailed(format!("{e:#}")),
         }
     });
 }
 
-pub fn connect_and_fetch_email_subjects(sender: AsyncComponentSender<App>, client_name: String) {
+pub fn connect_and_fetch_email_list(sender: AsyncComponentSender<App>, client_name: String) {
     command(&sender, client_name, |tx, client_name| async move {
         let mut session = match connect_client(&client_name).await {
             Ok(session) => session,
             Err(e) => return AppCmd::ConnectionFailed(format!("{e:#}")),
         };
         let _ = tx.send(AppCmd::ClientConnected(session.clone()));
-        match fetch_subjects(&tx, &mut session).await {
-            Ok(titles) => AppCmd::MailsLoaded(titles),
+        match fetch_emails(&tx, &mut session).await {
+            Ok(list) => AppCmd::MailsLoaded(list),
             Err(e) => AppCmd::ConnectionFailed(format!("{e:#}")),
         }
     });
@@ -86,27 +87,9 @@ fn is_401(error: &anyhow::Error) -> bool {
     error.to_string().contains("401")
 }
 
-async fn fetch_subjects(tx: &Sender<AppCmd>, session: &mut Session) -> Result<Vec<String>> {
+async fn fetch_emails(tx: &Sender<AppCmd>, session: &mut Session) -> Result<Vec<Email>> {
     let client = clients::from_session(session);
     // TODO: show the "connecting..." here too, common code?
     let mails = api_call(tx, session, |s| client.list_messages(s, 10)).await?;
-
-    Ok(mails
-        .into_iter()
-        .map(|mail| {
-            let mut from = "(no author)".to_string();
-            if let Some(author) = mail.from {
-                from = format!(
-                    "{} ({})",
-                    author.name.unwrap_or("test".to_string()),
-                    author.address
-                );
-            }
-            if mail.subject.is_empty() {
-                "(no subject)".to_string()
-            } else {
-                format!("{} {}", mail.subject, from)
-            }
-        })
-        .collect())
+    Ok(mails)
 }

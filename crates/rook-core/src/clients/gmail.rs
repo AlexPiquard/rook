@@ -3,7 +3,9 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 use crate::clients::MailClient;
-use crate::mail::{Email, EmailAddress, EmailProvider, MessageRef};
+use crate::mail::{
+    Email, EmailAddress, EmailProvider, MessageRef, parse_rfc2822_date, parse_unix_millis,
+};
 use crate::session::Session;
 
 use anyhow::{Context, Result};
@@ -100,14 +102,22 @@ fn into_email(value: &serde_json::Value) -> Email {
         .unwrap_or_default();
 
     // TODO: fill body_text/body_html (payload.parts recursively + base64url),
-    // sent_at/received_at (Date/internalDate), labelIds/flags and attachments.
+    // labelIds/flags and attachments.
+    let sent_at = header(headers, "Date").and_then(parse_rfc2822_date);
+    let received_at = value["internalDate"]
+        .as_str()
+        .and_then(parse_unix_millis)
+        .or(sent_at);
+
     Email {
         subject: header(headers, "Subject").unwrap_or_default().to_string(),
         from: header(headers, "From").map(parse_address),
         thread_id: value["threadId"].as_str().map(str::to_string),
-        ..Email::new(
+        ..Email::with_dates(
             EmailProvider::Gmail,
             value["id"].as_str().unwrap_or_default(),
+            received_at,
+            sent_at,
         )
     }
 }
