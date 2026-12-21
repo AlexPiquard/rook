@@ -3,6 +3,7 @@ mod config;
 mod app;
 mod client;
 mod modals;
+mod threads;
 
 use std::sync::OnceLock;
 

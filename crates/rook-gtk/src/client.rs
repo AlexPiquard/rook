@@ -11,8 +11,6 @@ use crate::app::AppCmd;
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
-/// Fetches the latest mail subjects in a background thread and sends the
-/// result (or the error) back to the UI.
 pub fn fetch_email_list(sender: AsyncComponentSender<App>, session: Session) {
     command(&sender, session, |tx, mut session| async move {
         match fetch_emails(&tx, &mut session).await {

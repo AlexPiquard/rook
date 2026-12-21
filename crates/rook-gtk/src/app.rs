@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use anyhow::Result;
 use gettextrs::gettext;
 use relm4::{
@@ -5,13 +7,14 @@ use relm4::{
     actions::{AccelsPlus, RelmAction, RelmActionGroup},
     adw,
     component::{AsyncComponent, AsyncComponentParts},
+    factory::FactoryVecDeque,
     gtk::{self, glib::object::Cast},
     main_application,
 };
 
 use gtk::prelude::{
-    ApplicationExt, BoxExt, ButtonExt, CheckButtonExt, GtkWindowExt, ListBoxRowExt, OrientableExt,
-    PopoverExt, SettingsExt, ToggleButtonExt, WidgetExt,
+    ApplicationExt, BoxExt, ButtonExt, GtkWindowExt, ListBoxRowExt, OrientableExt, SettingsExt,
+    ToggleButtonExt, WidgetExt,
 };
 use gtk::{gio, glib};
 use rook_core::{
@@ -19,17 +22,22 @@ use rook_core::{
     session::{Session, SessionStore},
 };
 
-use crate::modals::{about::AboutDialog, connect::DialogOutput, shortcuts::ShortcutsDialog};
 use crate::{client, modals::connect::ConnectDialog};
 use crate::{
     config::{APP_ID, PROFILE},
     modals::connect::DialogMsg,
+};
+use crate::{
+    modals::{about::AboutDialog, connect::DialogOutput, shortcuts::ShortcutsDialog},
+    threads::{thread_row::ThreadRow, thread_row::ThreadRowOutput},
 };
 
 pub(super) struct App {
     status: String,
     loading: bool,
     emails: Vec<Email>,
+    threads_factory: FactoryVecDeque<ThreadRow>,
+    selected_ids: HashSet<String>,
     connect_dialog: Controller<ConnectDialog>,
     session_store: SessionStore,
 }
@@ -40,6 +48,7 @@ pub(super) enum AppMsg {
     AskConnect,
     ConnectClient(String),
     FetchSession(String),
+    ThreadRow(ThreadRowOutput),
 }
 
 #[derive(Debug)]
@@ -261,8 +270,8 @@ impl AsyncComponent for App {
                                 set_vexpand: true,
                                 set_hexpand: true,
 
-                                #[name = "mail_list"]
-                                gtk::ListBox {
+                                #[local_ref]
+                                threads_box -> gtk::ListBox {
                                     set_selection_mode: gtk::SelectionMode::None,
                                 },
                             },
@@ -294,14 +303,21 @@ impl AsyncComponent for App {
             }
         };
 
+        let threads = FactoryVecDeque::builder()
+            .launch(gtk::ListBox::default())
+            .forward(sender.input_sender(), AppMsg::ThreadRow);
+
         let model = Self {
             status: "Connect to see your emails".into(),
             loading: false,
             emails: Vec::new(),
+            threads_factory: threads,
+            selected_ids: HashSet::new(),
             connect_dialog,
             session_store,
         };
 
+        let threads_box = model.threads_factory.widget();
         let widgets = view_output!();
 
         widgets
@@ -372,6 +388,16 @@ impl AsyncComponent for App {
                 };
                 client::fetch_email_list(sender, session.clone());
             }
+            AppMsg::ThreadRow(ThreadRowOutput::SelectionChanged { id, selected }) => {
+                if selected {
+                    self.selected_ids.insert(id);
+                } else {
+                    self.selected_ids.remove(&id);
+                }
+            }
+            AppMsg::ThreadRow(ThreadRowOutput::MarkRead(id)) => {}
+            AppMsg::ThreadRow(ThreadRowOutput::Archive(id)) => {}
+            AppMsg::ThreadRow(ThreadRowOutput::Delete(id)) => {}
         }
     }
 
@@ -386,6 +412,12 @@ impl AsyncComponent for App {
                 self.emails = emails;
                 self.status = format!("{} emails", self.emails.len());
                 self.loading = false;
+
+                let mut guard = self.threads_factory.guard();
+                for email in &self.emails {
+                    let selected = self.selected_ids.contains(&email.id);
+                    guard.push_back(ThreadRow::from_email(email, selected));
+                }
             }
             AppCmd::ConnectionFailed(error) => {
                 tracing::error!("Connection failed: {error}");
@@ -401,109 +433,9 @@ impl AsyncComponent for App {
         }
     }
 
-    fn post_view() {
-        widgets.mail_list.remove_all();
-        for email in &model.emails {
-            widgets.mail_list.append(&mail_row(email));
-        }
-    }
-
     fn shutdown(&mut self, widgets: &mut Self::Widgets, _output: relm4::Sender<Self::Output>) {
         widgets.save_window_size().unwrap();
     }
-}
-
-fn mail_row(email: &Email) -> gtk::ListBoxRow {
-    let row = gtk::ListBoxRow::new();
-
-    let content = gtk::Box::builder()
-        .orientation(gtk::Orientation::Horizontal)
-        .spacing(12)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(12)
-        .margin_end(12)
-        .build();
-
-    let check = gtk::CheckButton::new();
-    check.set_active(false);
-
-    let sender = email
-        .from
-        .as_ref()
-        .map(|address| {
-            address
-                .name
-                .clone()
-                .unwrap_or_else(|| address.address.clone())
-        })
-        .unwrap_or_else(|| gettext("Unknown sender"));
-
-    let sender_label = gtk::Label::builder()
-        .label(sender)
-        .width_request(150)
-        .halign(gtk::Align::Start)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-
-    let subject = if email.subject.is_empty() {
-        gettext("(no subject)")
-    } else {
-        email.subject.clone()
-    };
-
-    let subject_label = gtk::Label::builder()
-        .label(subject)
-        .halign(gtk::Align::Start)
-        .hexpand(true)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .build();
-    subject_label.add_css_class("heading");
-
-    let date = email.received_at_fmt();
-
-    let date_label = gtk::Label::builder()
-        .label(date)
-        .width_request(100)
-        .halign(gtk::Align::End)
-        .build();
-    date_label.add_css_class("dimmed");
-
-    let menu_button = gtk::MenuButton::new();
-    menu_button.set_icon_name("view-more-symbolic");
-    menu_button.add_css_class("flat");
-    menu_button.set_tooltip_text(Some(&gettext("Actions")));
-
-    let popover = gtk::Popover::new();
-    popover.set_width_request(180);
-
-    let actions = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .build();
-
-    for (icon, label) in [
-        ("mail-mark-read-symbolic", gettext("Mark as read")),
-        ("folder-symbolic", gettext("Archive")),
-        ("user-trash-symbolic", gettext("Delete")),
-    ] {
-        let action = gtk::Button::builder().icon_name(icon).label(label).build();
-        action.set_halign(gtk::Align::Start);
-        action.add_css_class("flat");
-        actions.append(&action);
-    }
-
-    popover.set_child(Some(&actions));
-    menu_button.set_popover(Some(&popover));
-
-    content.append(&check);
-    content.append(&sender_label);
-    content.append(&subject_label);
-    content.append(&date_label);
-    content.append(&menu_button);
-
-    row.set_child(Some(&content));
-    row
 }
 
 impl App {
