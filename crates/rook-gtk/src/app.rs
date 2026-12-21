@@ -18,11 +18,16 @@ use gtk::prelude::{
 };
 use gtk::{gio, glib};
 use rook_core::{
-    mail::Email,
+    clients,
     session::{Session, SessionStore},
+    thread::Thread,
 };
 
-use crate::{client, modals::connect::ConnectDialog};
+use crate::{
+    client,
+    config::{APP_NAME, VERSION},
+    modals::connect::ConnectDialog,
+};
 use crate::{
     config::{APP_ID, PROFILE},
     modals::connect::DialogMsg,
@@ -35,7 +40,7 @@ use crate::{
 pub(super) struct App {
     status: String,
     loading: bool,
-    emails: Vec<Email>,
+    threads: Vec<Thread>,
     threads_factory: FactoryVecDeque<ThreadRow>,
     selected_ids: HashSet<String>,
     connect_dialog: Controller<ConnectDialog>,
@@ -53,7 +58,7 @@ pub(super) enum AppMsg {
 
 #[derive(Debug)]
 pub(super) enum AppCmd {
-    MailsLoaded(Vec<Email>),
+    ThreadsLoaded(Vec<Thread>),
     ConnectionFailed(String),
     RefreshedSession(Session),
     ClientConnected(Session),
@@ -295,6 +300,8 @@ impl AsyncComponent for App {
             },
         );
 
+        clients::init_http_client(*APP_NAME, *VERSION);
+
         let session_store = match SessionStore::load(glib::user_data_dir()).await {
             Ok(s) => s,
             Err(e) => {
@@ -310,7 +317,7 @@ impl AsyncComponent for App {
         let model = Self {
             status: "Connect to see your emails".into(),
             loading: false,
-            emails: Vec::new(),
+            threads: Vec::new(),
             threads_factory: threads,
             selected_ids: HashSet::new(),
             connect_dialog,
@@ -374,7 +381,7 @@ impl AsyncComponent for App {
             AppMsg::ConnectClient(client_name) => {
                 self.status = format!("Connecting to {client_name}...");
                 self.loading = true;
-                client::connect_and_fetch_email_list(sender, client_name);
+                client::connect_and_fetch_threads(sender, client_name);
             }
             AppMsg::FetchSession(session_name) => {
                 self.status = format!("Fetching emails for {session_name} session...");
@@ -386,7 +393,7 @@ impl AsyncComponent for App {
                     );
                     return;
                 };
-                client::fetch_email_list(sender, session.clone());
+                client::fetch_threads(sender, session.clone());
             }
             AppMsg::ThreadRow(ThreadRowOutput::SelectionChanged { id, selected }) => {
                 if selected {
@@ -408,15 +415,15 @@ impl AsyncComponent for App {
         _: &Self::Root,
     ) {
         match message {
-            AppCmd::MailsLoaded(emails) => {
-                self.emails = emails;
-                self.status = format!("{} emails", self.emails.len());
+            AppCmd::ThreadsLoaded(emails) => {
+                self.threads = emails;
+                self.status = format!("{} threads", self.threads.len());
                 self.loading = false;
 
                 let mut guard = self.threads_factory.guard();
-                for email in &self.emails {
-                    let selected = self.selected_ids.contains(&email.id);
-                    guard.push_back(ThreadRow::from_email(email, selected));
+                for thread in &self.threads {
+                    let selected = self.selected_ids.contains(&thread.id);
+                    guard.push_back(ThreadRow::from_thread(thread, selected));
                 }
             }
             AppCmd::ConnectionFailed(error) => {

@@ -1,3 +1,4 @@
+use crate::has_id::HasId;
 use chrono::{DateTime, Local, Utc};
 use serde::{Deserialize, Serialize};
 
@@ -14,12 +15,9 @@ pub struct EmailAddress {
     pub address: String,
 }
 
-/// A lightweight reference to a message, shared by every provider.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MessageRef {
+pub struct Identifiable {
     pub id: String,
-    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -63,7 +61,7 @@ pub fn parse_unix_millis(value: &str) -> Option<DateTime<Utc>> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Email {
+pub struct Message {
     // identifiers
     pub provider: EmailProvider,
     pub id: String,
@@ -93,7 +91,7 @@ pub struct Email {
     pub attachments: Vec<AttachmentMeta>,
 }
 
-impl Email {
+impl Message {
     pub fn new(provider: EmailProvider, id: impl Into<String>) -> Self {
         Self {
             provider,
@@ -145,5 +143,21 @@ impl Email {
         };
 
         dt_local.format(fmt).to_string()
+    }
+
+    pub fn clean_snippet(&self) -> String {
+        let cleaned: String = self
+            .snippet
+            .chars()
+            .filter(|&c| !matches!(c, '\u{200b}' | '\u{200c}' | '\u{200d}' | '\u{feff}'))
+            .collect();
+
+        cleaned.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+}
+
+impl HasId for Message {
+    fn id(&self) -> &str {
+        &self.id
     }
 }

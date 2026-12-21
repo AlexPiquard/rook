@@ -1,8 +1,8 @@
 use gettextrs::gettext;
 use relm4::factory::FactoryComponent;
-use relm4::gtk;
 use relm4::gtk::prelude::{BoxExt, ButtonExt, CheckButtonExt, OrientableExt, WidgetExt};
-use rook_core::mail::Email;
+use relm4::gtk::{self, glib};
+use rook_core::thread::Thread;
 
 #[derive(Debug)]
 pub struct ThreadRow {
@@ -12,6 +12,7 @@ pub struct ThreadRow {
 
     sender_display: String,
     subject_display: String,
+    snippet: String,
     date_display: String,
 }
 
@@ -66,9 +67,9 @@ impl FactoryComponent for ThreadRow {
                 set_halign: gtk::Align::Start,
                 set_hexpand: true,
                 set_ellipsize: gtk::pango::EllipsizeMode::End,
-                add_css_class: "heading",
+                set_use_markup: true,
                 #[watch]
-                set_label: &self.subject_display,
+                set_markup: &Self::format_subject_markup(self),
             },
 
             gtk::Label {
@@ -137,8 +138,10 @@ impl FactoryComponent for ThreadRow {
 }
 
 impl ThreadRow {
-    pub fn from_email(email: &Email, selected: bool) -> Self {
-        let sender_display = email
+    pub fn from_thread(thread: &Thread, selected: bool) -> Self {
+        let msg = thread.first_message();
+        let last_msg = thread.last_message();
+        let sender_display = msg
             .from
             .as_ref()
             .map(|address| {
@@ -149,19 +152,31 @@ impl ThreadRow {
             })
             .unwrap_or_else(|| gettext("Unknown sender"));
 
-        let subject_display = if email.subject.is_empty() {
+        let subject_display = if msg.subject.is_empty() {
             gettext("(no subject)")
         } else {
-            email.subject.clone()
+            msg.subject.clone()
         };
 
         Self {
-            id: email.thread_id.clone().unwrap_or(email.id.clone()),
+            id: thread.id.to_owned(),
             selected,
             unread: false, // TODO
             sender_display,
             subject_display,
-            date_display: email.received_at_fmt(),
+            snippet: last_msg.clean_snippet(),
+            date_display: last_msg.received_at_fmt(),
+        }
+    }
+
+    fn format_subject_markup(&self) -> String {
+        let subj = glib::markup_escape_text(&self.subject_display);
+        let snip = glib::markup_escape_text(self.snippet.trim());
+
+        if snip.is_empty() {
+            format!("<span>{subj}</span>")
+        } else {
+            format!("<span>{subj}</span> <span alpha=\"65%\">— {snip}</span>")
         }
     }
 }

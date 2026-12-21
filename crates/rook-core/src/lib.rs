@@ -1,8 +1,10 @@
 pub mod clients;
 pub mod errors;
+pub mod has_id;
 pub mod mail;
 pub mod secrets;
 pub mod session;
+pub mod thread;
 
 // #[cfg(test)]
 // pub mod test_keyring {

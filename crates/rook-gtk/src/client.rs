@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use relm4::{AsyncComponentSender, Sender};
-use rook_core::mail::Email;
+use rook_core::mail::Message;
+use rook_core::thread::Thread;
 use std::pin::Pin;
 
 use rook_core::clients::{self};
@@ -11,24 +12,24 @@ use crate::app::AppCmd;
 
 type BoxFut<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 
-pub fn fetch_email_list(sender: AsyncComponentSender<App>, session: Session) {
+pub fn fetch_threads(sender: AsyncComponentSender<App>, session: Session) {
     command(&sender, session, |tx, mut session| async move {
-        match fetch_emails(&tx, &mut session).await {
-            Ok(list) => AppCmd::MailsLoaded(list),
+        match list_threads(&tx, &mut session).await {
+            Ok(list) => AppCmd::ThreadsLoaded(list),
             Err(e) => AppCmd::ConnectionFailed(format!("{e:#}")),
         }
     });
 }
 
-pub fn connect_and_fetch_email_list(sender: AsyncComponentSender<App>, client_name: String) {
+pub fn connect_and_fetch_threads(sender: AsyncComponentSender<App>, client_name: String) {
     command(&sender, client_name, |tx, client_name| async move {
         let mut session = match connect_client(&client_name).await {
             Ok(session) => session,
             Err(e) => return AppCmd::ConnectionFailed(format!("{e:#}")),
         };
         let _ = tx.send(AppCmd::ClientConnected(session.clone()));
-        match fetch_emails(&tx, &mut session).await {
-            Ok(list) => AppCmd::MailsLoaded(list),
+        match list_threads(&tx, &mut session).await {
+            Ok(list) => AppCmd::ThreadsLoaded(list),
             Err(e) => AppCmd::ConnectionFailed(format!("{e:#}")),
         }
     });
@@ -85,9 +86,15 @@ fn is_401(error: &anyhow::Error) -> bool {
     error.to_string().contains("401")
 }
 
-async fn fetch_emails(tx: &Sender<AppCmd>, session: &mut Session) -> Result<Vec<Email>> {
+async fn list_messages(tx: &Sender<AppCmd>, session: &mut Session) -> Result<Vec<Message>> {
     let client = clients::from_session(session);
     // TODO: show the "connecting..." here too, common code?
-    let mails = api_call(tx, session, |s| client.list_messages(s, 10)).await?;
-    Ok(mails)
+    let messages = api_call(tx, session, |s| client.list_messages(s, 25)).await?;
+    Ok(messages)
+}
+
+async fn list_threads(tx: &Sender<AppCmd>, session: &mut Session) -> Result<Vec<Thread>> {
+    let client = clients::from_session(session);
+    let threads = api_call(tx, session, |s| client.list_threads(s, 25)).await?;
+    Ok(threads)
 }
