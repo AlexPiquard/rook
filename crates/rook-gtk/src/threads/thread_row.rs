@@ -61,6 +61,8 @@ impl FactoryComponent for ThreadRow {
                 set_ellipsize: gtk::pango::EllipsizeMode::End,
                 #[watch]
                 set_label: &self.sender_display,
+                #[watch]
+                set_css_classes: if self.unread { &["heading"] } else { &[] },
             },
 
             gtk::Label {
@@ -161,7 +163,7 @@ impl ThreadRow {
         Self {
             id: thread.id.to_owned(),
             selected,
-            unread: false, // TODO
+            unread: !thread.messages.iter().all(|msg| msg.flags.is_read),
             sender_display,
             subject_display,
             snippet: last_msg.clean_snippet(),
@@ -173,10 +175,12 @@ impl ThreadRow {
         let subj = glib::markup_escape_text(&self.subject_display);
         let snip = glib::markup_escape_text(self.snippet.trim());
 
+        let args = if self.unread { " weight=\"bold\"" } else { "" };
+
         if snip.is_empty() {
-            format!("<span>{subj}</span>")
+            format!("<span {args}>{subj}</span>")
         } else {
-            format!("<span>{subj}</span> <span alpha=\"65%\">— {snip}</span>")
+            format!("<span {args}>{subj}</span> <span alpha=\"65%\">— {snip}</span>")
         }
     }
 }

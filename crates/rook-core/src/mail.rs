@@ -15,9 +15,24 @@ pub struct EmailAddress {
     pub address: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Identifiable {
-    pub id: String,
+impl EmailAddress {
+    pub fn parse(value: &str) -> EmailAddress {
+        let value = value.trim();
+        if let Some((name, address)) = value
+            .split_once('<')
+            .and_then(|(name, rest)| rest.strip_suffix('>').map(|address| (name, address)))
+        {
+            let name = name.trim().trim_matches('"');
+            return EmailAddress {
+                name: (!name.is_empty()).then(|| name.to_string()),
+                address: address.trim().to_string(),
+            };
+        }
+        EmailAddress {
+            name: None,
+            address: value.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -113,23 +128,6 @@ impl Message {
             flags: MessageFlags::default(),
             attachments: Vec::new(),
         }
-    }
-
-    /// Build an email with provider-supplied dates.
-    ///
-    /// `received_at` falls back to `sent_at`, then to the current time so the
-    /// field is never missing. Each provider only has to map its own date
-    /// representation to `DateTime<Utc>` before calling this.
-    pub fn with_dates(
-        provider: EmailProvider,
-        id: impl Into<String>,
-        received_at: Option<DateTime<Utc>>,
-        sent_at: Option<DateTime<Utc>>,
-    ) -> Self {
-        let mut email = Self::new(provider, id);
-        email.sent_at = sent_at;
-        email.received_at = received_at.or(sent_at).unwrap_or_else(Utc::now);
-        email
     }
 
     pub fn received_at_fmt(&self) -> String {

@@ -2,11 +2,12 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
+use crate::clients::gmail::gmail_dto::{
+    GmailMessage, GmailThread, MessageListResponse, ThreadListResponse,
+};
 use crate::clients::{MailClient, get_client};
 use crate::has_id::HasId;
-use crate::mail::{
-    EmailAddress, EmailProvider, Identifiable, Message, parse_rfc2822_date, parse_unix_millis,
-};
+use crate::mail::Message;
 use crate::session::Session;
 use crate::thread::Thread;
 
@@ -16,7 +17,9 @@ use oauth2::{
     AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge, RedirectUrl,
     Scope, TokenResponse, TokenUrl, basic::BasicClient,
 };
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+
+mod gmail_dto;
 
 const GMAIL_SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
 const AUTH_URL: &str = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -24,18 +27,6 @@ const TOKEN_URL: &str = "https://oauth2.googleapis.com/token";
 const GMAIL_BATCH_URL: &str = "https://gmail.googleapis.com/batch/gmail/v1";
 const BATCH_BOUNDARY: &str = "rook_batch_boundary";
 const BATCH_SIZE: usize = 50;
-
-#[derive(Deserialize)]
-struct MessageListResponse {
-    #[serde(default)]
-    messages: Vec<Identifiable>,
-}
-
-#[derive(Deserialize)]
-struct ThreadListResponse {
-    #[serde(default)]
-    threads: Vec<Identifiable>,
-}
 
 /// Waits on the localhost listener for the browser to come back with the
 /// authorization code in the URL (`?code=...`)
@@ -74,84 +65,6 @@ fn respond(stream: &mut TcpStream, body: &str) {
 
 pub struct GmailClient;
 
-fn header<'a>(headers: &'a [serde_json::Value], name: &str) -> Option<&'a str> {
-    headers
-        .iter()
-        .find(|header| {
-            header["name"]
-                .as_str()
-                .is_some_and(|value| value.eq_ignore_ascii_case(name))
-        })
-        .and_then(|header| header["value"].as_str())
-}
-
-fn parse_address(value: &str) -> EmailAddress {
-    let value = value.trim();
-    if let Some((name, address)) = value
-        .split_once('<')
-        .and_then(|(name, rest)| rest.strip_suffix('>').map(|address| (name, address)))
-    {
-        let name = name.trim().trim_matches('"');
-        return EmailAddress {
-            name: (!name.is_empty()).then(|| name.to_string()),
-            address: address.trim().to_string(),
-        };
-    }
-    EmailAddress {
-        name: None,
-        address: value.to_string(),
-    }
-}
-
-fn into_message(value: &serde_json::Value) -> Message {
-    let headers = value["payload"]["headers"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-
-    // TODO: fill body_text/body_html (payload.parts recursively + base64url),
-    // labelIds/flags and attachments.
-    let sent_at = header(headers, "Date").and_then(parse_rfc2822_date);
-    let received_at = value["internalDate"]
-        .as_str()
-        .and_then(parse_unix_millis)
-        .or(sent_at);
-
-    Message {
-        id: value["id"]
-            .as_str()
-            .map(str::to_string)
-            .expect("id should be defined"),
-        subject: header(headers, "Subject").unwrap_or_default().to_string(),
-        from: header(headers, "From").map(parse_address),
-        thread_id: value["threadId"].as_str().map(str::to_string),
-        snippet: value["snippet"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_default(),
-        ..Message::with_dates(
-            EmailProvider::Gmail,
-            value["id"].as_str().unwrap_or_default(),
-            received_at,
-            sent_at,
-        )
-    }
-}
-
-fn into_thread(value: &serde_json::Value) -> Thread {
-    let messages: Vec<Message> = value["messages"]
-        .as_array()
-        .map(|messages| messages.iter().map(into_message).collect())
-        .unwrap_or_default();
-    Thread {
-        id: value["id"]
-            .as_str()
-            .map(str::to_string)
-            .expect("id should be defined"),
-        messages,
-    }
-}
-
 fn boundary_from_content_type(content_type: &str) -> Option<&str> {
     content_type
         .split(';')
@@ -159,11 +72,11 @@ fn boundary_from_content_type(content_type: &str) -> Option<&str> {
         .map(|boundary| boundary.trim_matches('"'))
 }
 
-fn parse_batch_response<T: HasId>(
+fn parse_batch_response<T: HasId, R: DeserializeOwned>(
     content_type: &str,
     response_body: &str,
-    into: impl Fn(&serde_json::Value) -> T,
-    ids: &[Identifiable],
+    into: impl Fn(R) -> T,
+    ids: &[impl HasId],
 ) -> Result<Vec<T>> {
     let boundary = boundary_from_content_type(content_type)
         .context("Gmail batch response: missing multipart boundary")?;
@@ -192,29 +105,30 @@ fn parse_batch_response<T: HasId>(
             anyhow::bail!("Gmail API {part_status} (batch part {index}): {json}");
         }
 
-        let value: serde_json::Value = serde_json::from_str(json)?;
-        let item = into(&value);
+        let value: R = serde_json::from_str(json)?;
+        let item = into(value);
         map.insert(item.id().to_owned(), item);
     }
 
     ids.iter()
         .map(|identifiable| {
-            map.remove(&identifiable.id)
-                .with_context(|| format!("Gmail batch response: missing item {}", identifiable.id))
+            map.remove(identifiable.id()).with_context(|| {
+                format!("Gmail batch response: missing item {}", identifiable.id())
+            })
         })
         .collect()
 }
 
 impl GmailClient {
-    async fn fetch_batch<T: HasId>(
+    async fn fetch_batch<T: HasId, R: DeserializeOwned>(
         &self,
         access_token: &str,
-        ids: &[Identifiable],
-        get_url: impl Fn(&String) -> String,
-        into: impl Fn(&serde_json::Value) -> T,
+        ids: &[impl HasId],
+        get_url: impl Fn(&str) -> String,
+        into: impl Fn(R) -> T,
     ) -> Result<Vec<T>> {
         let mut body = String::new();
-        for (index, Identifiable { id }) in ids.iter().enumerate() {
+        for (index, item) in ids.iter().enumerate() {
             body.push_str(&format!(
                 "--{BATCH_BOUNDARY}\r\n\
              Content-Type: application/http\r\n\
@@ -222,7 +136,7 @@ impl GmailClient {
              \r\n\
              GET {} HTTP/1.1\r\n\
              \r\n",
-                get_url(id)
+                get_url(item.id())
             ));
         }
         body.push_str(&format!("--{BATCH_BOUNDARY}--\r\n"));
@@ -285,7 +199,7 @@ impl MailClient for GmailClient {
                     session.access_token(),
                     chunk,
                     |id| format!("/gmail/v1/users/me/messages/{id}?format=full"),
-                    into_message,
+                    GmailMessage::into,
                 )
                 .await?,
             );
@@ -306,7 +220,7 @@ impl MailClient for GmailClient {
                     session.access_token(),
                     chunk,
                     |id| format!("/gmail/v1/users/me/threads/{id}?format=full"),
-                    into_thread,
+                    GmailThread::into,
                 )
                 .await?,
             );

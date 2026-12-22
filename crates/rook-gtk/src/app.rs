@@ -38,7 +38,6 @@ use crate::{
 };
 
 pub(super) struct App {
-    status: String,
     loading: bool,
     threads: Vec<Thread>,
     threads_factory: FactoryVecDeque<ThreadRow>,
@@ -315,7 +314,6 @@ impl AsyncComponent for App {
             .forward(sender.input_sender(), AppMsg::ThreadRow);
 
         let model = Self {
-            status: "Connect to see your emails".into(),
             loading: false,
             threads: Vec::new(),
             threads_factory: threads,
@@ -379,12 +377,10 @@ impl AsyncComponent for App {
                 .connect_dialog
                 .emit(DialogMsg::Open(root.clone().upcast())),
             AppMsg::ConnectClient(client_name) => {
-                self.status = format!("Connecting to {client_name}...");
                 self.loading = true;
                 client::connect_and_fetch_threads(sender, client_name);
             }
             AppMsg::FetchSession(session_name) => {
-                self.status = format!("Fetching emails for {session_name} session...");
                 self.loading = true;
 
                 let Some(session) = self.session_store.get(&session_name) else {
@@ -417,7 +413,6 @@ impl AsyncComponent for App {
         match message {
             AppCmd::ThreadsLoaded(emails) => {
                 self.threads = emails;
-                self.status = format!("{} threads", self.threads.len());
                 self.loading = false;
 
                 let mut guard = self.threads_factory.guard();
@@ -428,7 +423,6 @@ impl AsyncComponent for App {
             }
             AppCmd::ConnectionFailed(error) => {
                 tracing::error!("Connection failed: {error}");
-                self.status = format!("Connection failed: {error}");
                 self.loading = false;
             }
             AppCmd::RefreshedSession(session) => {
