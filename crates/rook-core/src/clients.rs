@@ -78,3 +78,12 @@ fn build_client(user_agent: &str) -> reqwest::Client {
         .build()
         .expect("failed to build HTTP client")
 }
+
+pub fn is_unauthorized(error: &anyhow::Error) -> bool {
+    if let Some(reqwest_err) = error.downcast_ref::<reqwest::Error>()
+        && reqwest_err.status() == Some(reqwest::StatusCode::UNAUTHORIZED)
+    {
+        return true;
+    }
+    false
+}

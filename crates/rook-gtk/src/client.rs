@@ -73,17 +73,12 @@ async fn api_call<T>(
 ) -> Result<T> {
     match call(session).await {
         Ok(v) => Ok(v),
-        Err(e) if is_401(&e) => {
+        Err(e) if clients::is_unauthorized(&e) => {
             request_refresh(tx, session).await?;
             call(session).await
         }
         Err(e) => Err(e),
     }
-}
-
-fn is_401(error: &anyhow::Error) -> bool {
-    // TODO: better test
-    error.to_string().contains("401")
 }
 
 async fn list_messages(tx: &Sender<AppCmd>, session: &mut Session) -> Result<Vec<Message>> {
