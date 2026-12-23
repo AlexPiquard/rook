@@ -182,7 +182,6 @@ impl Session {
         let client = BasicClient::new(ClientId::new(self.client_id.clone()))
             .set_client_secret(ClientSecret::new(self.client_secret.clone()))
             .set_token_uri(TokenUrl::new(token_url)?);
-        // TODO: reqwest timeout
         let token = client
             .exchange_refresh_token(&RefreshToken::new(refresh_token))
             .request_async(&reqwest::Client::new())

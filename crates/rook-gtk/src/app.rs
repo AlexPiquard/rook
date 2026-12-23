@@ -13,8 +13,7 @@ use relm4::{
 };
 
 use gtk::prelude::{
-    ApplicationExt, BoxExt, ButtonExt, GtkWindowExt, ListBoxRowExt, OrientableExt, SettingsExt,
-    ToggleButtonExt, WidgetExt,
+    ApplicationExt, ButtonExt, GtkWindowExt, OrientableExt, SettingsExt, ToggleButtonExt, WidgetExt,
 };
 use gtk::{gio, glib};
 use rook_core::{
@@ -25,13 +24,11 @@ use rook_core::{
 
 use crate::{
     client,
-    config::{APP_NAME, VERSION},
+    config::{APP_NAME, PROFILE, VERSION},
     modals::connect::ConnectDialog,
+    sidebar::{Sidebar, SidebarOutput, filter::Filter},
 };
-use crate::{
-    config::{APP_ID, PROFILE},
-    modals::connect::DialogMsg,
-};
+use crate::{config::APP_ID, modals::connect::DialogMsg};
 use crate::{
     modals::{about::AboutDialog, connect::DialogOutput, shortcuts::ShortcutsDialog},
     threads::{thread_row::ThreadRow, thread_row::ThreadRowOutput},
@@ -42,8 +39,9 @@ pub(super) struct App {
     threads: Vec<Thread>,
     threads_factory: FactoryVecDeque<ThreadRow>,
     selected_ids: HashSet<String>,
-    connect_dialog: Controller<ConnectDialog>,
     session_store: SessionStore,
+    connect_dialog: Controller<ConnectDialog>,
+    sidebar: Controller<Sidebar>,
 }
 
 #[derive(Debug)]
@@ -53,6 +51,7 @@ pub(super) enum AppMsg {
     ConnectClient(String),
     FetchSession(String),
     ThreadRow(ThreadRowOutput),
+    SidebarFilter(Filter),
 }
 
 #[derive(Debug)]
@@ -113,116 +112,7 @@ impl AsyncComponent for App {
                     set_max_sidebar_width: 280.0,
                     set_sidebar_width_fraction: 0.22,
 
-                    #[wrap(Some)]
-                    set_sidebar = &gtk::Box {
-                        set_orientation: gtk::Orientation::Vertical,
-
-                        #[name = "account_list"]
-                        gtk::ListBox {
-                            add_css_class: "boxed-list",
-                            set_selection_mode: gtk::SelectionMode::Single,
-                            set_margin_top: 12,
-                            set_margin_bottom: 12,
-                            set_margin_start: 12,
-                            set_margin_end: 12,
-
-                            #[name = "active_account_row"]
-                            gtk::ListBoxRow {
-                                set_selectable: true,
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 10,
-                                    set_margin_top: 8,
-                                    set_margin_bottom: 8,
-                                    set_margin_start: 8,
-                                    set_margin_end: 8,
-
-                                    adw::Avatar {
-                                        set_size: 32,
-                                        set_text: Some("P"),
-                                        add_css_class: "accent",
-                                    },
-                                    gtk::Label {
-                                        set_label: "personal@gmail.com",
-                                        set_halign: gtk::Align::Start,
-                                        set_hexpand: true,
-                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
-                                    }
-                                }
-                            },
-                            gtk::ListBoxRow {
-                                set_selectable: false,
-                                gtk::Box {
-                                    set_orientation: gtk::Orientation::Horizontal,
-                                    set_spacing: 10,
-                                    set_margin_top: 8,
-                                    set_margin_bottom: 8,
-                                    set_margin_start: 8,
-                                    set_margin_end: 8,
-
-                                    adw::Avatar {
-                                        set_size: 32,
-                                        set_text: Some("W"),
-                                    },
-                                    gtk::Label {
-                                        set_label: "work@example.com",
-                                        set_halign: gtk::Align::Start,
-                                        set_hexpand: true,
-                                        set_ellipsize: gtk::pango::EllipsizeMode::End,
-                                    }
-                                }
-                            },
-                        },
-
-                        gtk::ListBox {
-                            add_css_class: "navigation-sidebar",
-                            set_selection_mode: gtk::SelectionMode::Single,
-                            set_margin_bottom: 6,
-                            set_margin_start: 6,
-                            set_margin_end: 6,
-
-                            gtk::ListBoxRow {
-                                gtk::Label {
-                                    set_label: &gettext("Inbox"),
-                                    set_halign: gtk::Align::Start,
-                                    set_margin_top: 10,
-                                    set_margin_bottom: 10,
-                                    set_margin_start: 10,
-                                    set_margin_end: 10,
-                                }
-                            },
-                            gtk::ListBoxRow {
-                                gtk::Label {
-                                    set_label: &gettext("Starred"),
-                                    set_halign: gtk::Align::Start,
-                                    set_margin_top: 10,
-                                    set_margin_bottom: 10,
-                                    set_margin_start: 10,
-                                    set_margin_end: 10,
-                                }
-                            },
-                            gtk::ListBoxRow {
-                                gtk::Label {
-                                    set_label: &gettext("Sent"),
-                                    set_halign: gtk::Align::Start,
-                                    set_margin_top: 10,
-                                    set_margin_bottom: 10,
-                                    set_margin_start: 10,
-                                    set_margin_end: 10,
-                                }
-                            },
-                            gtk::ListBoxRow {
-                                gtk::Label {
-                                    set_label: &gettext("Archive"),
-                                    set_halign: gtk::Align::Start,
-                                    set_margin_top: 10,
-                                    set_margin_bottom: 10,
-                                    set_margin_start: 10,
-                                    set_margin_end: 10,
-                                }
-                            },
-                        }
-                    },
+                    set_sidebar = Some(model.sidebar.widget()),
 
                     #[wrap(Some)]
                     set_content = &adw::ToolbarView {
@@ -299,6 +189,12 @@ impl AsyncComponent for App {
             },
         );
 
+        let sidebar = Sidebar::builder()
+            .launch(())
+            .forward(sender.input_sender(), |output| match output {
+                SidebarOutput::Filter(filter) => AppMsg::SidebarFilter(filter),
+            });
+
         clients::init_http_client(*APP_NAME, *VERSION);
 
         let session_store = match SessionStore::load(glib::user_data_dir()).await {
@@ -318,16 +214,13 @@ impl AsyncComponent for App {
             threads: Vec::new(),
             threads_factory: threads,
             selected_ids: HashSet::new(),
-            connect_dialog,
             session_store,
+            connect_dialog,
+            sidebar,
         };
 
         let threads_box = model.threads_factory.widget();
         let widgets = view_output!();
-
-        widgets
-            .account_list
-            .select_row(Some(&widgets.active_account_row));
 
         let app = root.application().unwrap();
         let mut actions = RelmActionGroup::<WindowActionGroup>::new();
@@ -401,6 +294,9 @@ impl AsyncComponent for App {
             AppMsg::ThreadRow(ThreadRowOutput::MarkRead(id)) => {}
             AppMsg::ThreadRow(ThreadRowOutput::Archive(id)) => {}
             AppMsg::ThreadRow(ThreadRowOutput::Delete(id)) => {}
+            AppMsg::SidebarFilter(filter) => {
+                self.set_threads_rows(filter);
+            }
         }
     }
 
@@ -414,12 +310,7 @@ impl AsyncComponent for App {
             AppCmd::ThreadsLoaded(emails) => {
                 self.threads = emails;
                 self.loading = false;
-
-                let mut guard = self.threads_factory.guard();
-                for thread in &self.threads {
-                    let selected = self.selected_ids.contains(&thread.id);
-                    guard.push_back(ThreadRow::from_thread(thread, selected));
-                }
+                self.set_threads_rows(Filter::DEFAULT);
             }
             AppCmd::ConnectionFailed(error) => {
                 tracing::error!("Connection failed: {error}");
@@ -451,6 +342,18 @@ impl App {
                 tracing::error!("failed to persist new session: {e:#}");
             }
         });
+    }
+
+    fn set_threads_rows(&mut self, filter: Filter) {
+        let mut guard = self.threads_factory.guard();
+        guard.clear();
+        for thread in &self.threads {
+            if !filter.filter_thread(thread) {
+                continue;
+            }
+            let selected = self.selected_ids.contains(&thread.id);
+            guard.push_back(ThreadRow::from_thread(thread, selected));
+        }
     }
 }
 

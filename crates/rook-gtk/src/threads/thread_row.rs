@@ -163,7 +163,7 @@ impl ThreadRow {
         Self {
             id: thread.id.to_owned(),
             selected,
-            unread: !thread.messages.iter().all(|msg| msg.flags.is_read),
+            unread: !thread.messages.iter().all(|msg| msg.is_read),
             sender_display,
             subject_display,
             snippet: last_msg.clean_snippet(),

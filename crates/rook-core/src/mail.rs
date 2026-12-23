@@ -1,15 +1,14 @@
 use crate::has_id::HasId;
 use chrono::{DateTime, Local, Utc};
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmailProvider {
     Gmail,
     Microsoft,
     Imap,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct EmailAddress {
     pub name: Option<String>,
     pub address: String,
@@ -35,7 +34,7 @@ impl EmailAddress {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct AttachmentMeta {
     pub id: String,
     pub filename: String,
@@ -45,37 +44,18 @@ pub struct AttachmentMeta {
     pub content_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct MessageFlags {
-    pub is_read: bool,
-    pub is_starred: bool,
-    pub is_draft: bool,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Folder {
+    Inbox,
+    Sent,
+    Draft,
+    Spam,
+    Trash,
+    Custom { id: String, name: String },
+    Archive,
 }
 
-/// Parse an RFC 2822 `Date` header (used by most mail providers).
-pub fn parse_rfc2822_date(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc2822(value.trim())
-        .ok()
-        .map(|date| date.with_timezone(&Utc))
-}
-
-/// Parse an RFC 3339 / ISO 8601 timestamp (used by several JSON APIs).
-pub fn parse_rfc3339_date(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value.trim())
-        .ok()
-        .map(|date| date.with_timezone(&Utc))
-}
-
-/// Parse a Unix timestamp in milliseconds, provided as a string by Gmail.
-pub fn parse_unix_millis(value: &str) -> Option<DateTime<Utc>> {
-    value
-        .trim()
-        .parse::<i64>()
-        .ok()
-        .and_then(DateTime::from_timestamp_millis)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct Message {
     // identifiers
     pub provider: EmailProvider,
@@ -102,8 +82,10 @@ pub struct Message {
 
     // metadata
     pub folder_ids: Vec<String>,
-    pub flags: MessageFlags,
+    pub is_read: bool,
+    pub is_starred: bool,
     pub attachments: Vec<AttachmentMeta>,
+    pub folder: Folder,
 }
 
 impl Message {
@@ -125,8 +107,10 @@ impl Message {
             body_text: None,
             body_html: None,
             folder_ids: Vec::new(),
-            flags: MessageFlags::default(),
+            is_read: false,
+            is_starred: false,
             attachments: Vec::new(),
+            folder: Folder::Inbox,
         }
     }
 

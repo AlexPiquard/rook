@@ -187,8 +187,9 @@ impl MailClient for GmailClient {
     }
 
     async fn list_messages(&self, session: &Session, limit: usize) -> Result<Vec<Message>> {
-        let url =
-            format!("https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults={limit}");
+        let url = format!(
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults={limit}&includeSpamTrash=true"
+        );
         let body = self.get(session, url).await?;
 
         let parsed: MessageListResponse = serde_json::from_str(&body)?;
@@ -208,8 +209,9 @@ impl MailClient for GmailClient {
     }
 
     async fn list_threads(&self, session: &Session, limit: usize) -> Result<Vec<Thread>> {
-        let url =
-            format!("https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={limit}");
+        let url = format!(
+            "https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={limit}&includeSpamTrash=true"
+        );
         let body = self.get(session, url).await?;
 
         let parsed: ThreadListResponse = serde_json::from_str(&body)?;

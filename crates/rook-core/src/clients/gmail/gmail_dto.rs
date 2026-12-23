@@ -1,10 +1,12 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_with::{TimestampMilliSeconds, serde_as};
 
 use crate::{
     has_id::HasId,
-    mail::{EmailAddress, EmailProvider, Message, MessageFlags},
+    mail::{EmailAddress, EmailProvider, Folder, Message},
     thread::Thread,
 };
 
@@ -36,6 +38,7 @@ pub struct GmailMessage {
 
 impl Into<Message> for GmailMessage {
     fn into(self) -> Message {
+        let folder = self.folder();
         let sent_at =
             DateTime::parse_from_rfc2822(self.payload.header("Date").unwrap_or_default().trim())
                 .ok()
@@ -51,13 +54,33 @@ impl Into<Message> for GmailMessage {
         msg.snippet = self.snippet;
         msg.sent_at = sent_at;
         msg.received_at = self.internal_date.or(sent_at).unwrap_or_else(Utc::now);
-        msg.flags = MessageFlags {
-            is_read: !self.label_ids.iter().any(|label| label == "UNREAD"),
-            is_starred: false,
-            is_draft: false,
-        };
-
+        msg.is_read = !self.label_ids.iter().any(|label| label == "UNREAD");
+        msg.is_starred = self.label_ids.iter().any(|label| label == "STARRED");
+        msg.folder = folder;
         msg
+    }
+}
+
+impl GmailMessage {
+    fn folder(&self) -> Folder {
+        let labels: HashSet<&str> = self.label_ids.iter().map(String::as_str).collect();
+        if labels.contains("TRASH") {
+            return Folder::Trash;
+        }
+        if labels.contains("SPAM") {
+            return Folder::Spam;
+        }
+        if labels.contains("DRAFT") {
+            return Folder::Draft;
+        }
+        if labels.contains("INBOX") {
+            return Folder::Inbox;
+        }
+        if labels.contains("SENT") {
+            return Folder::Sent;
+        }
+        // TODO: custom folders
+        Folder::Archive
     }
 }
 
