@@ -3,11 +3,12 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 use crate::clients::gmail::gmail_dto::{
-    GmailMessage, GmailThread, MessageListResponse, ThreadListResponse,
+    FolderListResponse, GmailMessage, GmailThread, MessageListResponse, ThreadListResponse,
 };
 use crate::clients::{MailClient, get_client};
+use crate::filter::Filter;
 use crate::has_id::HasId;
-use crate::mail::Message;
+use crate::mail::{Folder, Message};
 use crate::session::Session;
 use crate::thread::Thread;
 
@@ -168,6 +169,20 @@ impl GmailClient {
     }
 }
 
+fn url_filter(filter: Option<Filter>) -> String {
+    if let Some(filter) = filter {
+        match filter {
+            Filter::OneFolder(folder) => format!("&labelIds={}", folder.to_string().to_uppercase()),
+            Filter::AllFolders(folder) => {
+                format!("&labelIds={}", folder.to_string().to_uppercase())
+            }
+            Filter::Starred => "&labelIds=STARRED".to_string(),
+        }
+    } else {
+        String::new()
+    }
+}
+
 #[async_trait]
 impl MailClient for GmailClient {
     fn client_name(&self) -> &'static str {
@@ -186,9 +201,16 @@ impl MailClient for GmailClient {
         "GMAIL_CLIENT_SECRET"
     }
 
-    async fn list_messages(&self, session: &Session, limit: usize) -> Result<Vec<Message>> {
+    async fn list_messages(
+        &self,
+        session: &Session,
+        limit: usize,
+        filter: Option<Filter>,
+        folders: &[Folder],
+    ) -> Result<Vec<Message>> {
         let url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults={limit}&includeSpamTrash=true"
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults={limit}&includeSpamTrash=true{}",
+            url_filter(filter)
         );
         let body = self.get(session, url).await?;
 
@@ -200,7 +222,7 @@ impl MailClient for GmailClient {
                     session.access_token(),
                     chunk,
                     |id| format!("/gmail/v1/users/me/messages/{id}?format=full"),
-                    GmailMessage::into,
+                    |json: GmailMessage| json.to_message(folders),
                 )
                 .await?,
             );
@@ -208,9 +230,16 @@ impl MailClient for GmailClient {
         Ok(messages)
     }
 
-    async fn list_threads(&self, session: &Session, limit: usize) -> Result<Vec<Thread>> {
+    async fn list_threads(
+        &self,
+        session: &Session,
+        limit: usize,
+        filter: Option<Filter>,
+        folders: &[Folder],
+    ) -> Result<Vec<Thread>> {
         let url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={limit}&includeSpamTrash=true"
+            "https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={limit}&includeSpamTrash=true{}",
+            url_filter(filter)
         );
         let body = self.get(session, url).await?;
 
@@ -222,12 +251,20 @@ impl MailClient for GmailClient {
                     session.access_token(),
                     chunk,
                     |id| format!("/gmail/v1/users/me/threads/{id}?format=full"),
-                    GmailThread::into,
+                    |json: GmailThread| json.to_thread(folders),
                 )
                 .await?,
             );
         }
         Ok(threads)
+    }
+
+    async fn list_folders(&self, session: &Session) -> Result<Vec<Folder>> {
+        let url = "https://gmail.googleapis.com/gmail/v1/users/me/labels".to_string();
+        let body = self.get(session, url).await?;
+        let parsed: FolderListResponse = serde_json::from_str(&body)?;
+        let folders = parsed.labels.iter().map(|label| label.into()).collect();
+        Ok(folders)
     }
 
     /// Full OAuth2 flow: requires a Google OAuth client of type "Desktop" (id + secret from the

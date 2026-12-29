@@ -18,6 +18,8 @@ use gtk::prelude::{
 use gtk::{gio, glib};
 use rook_core::{
     clients,
+    filter::Filter,
+    mail::Folder,
     session::{Session, SessionStore},
     thread::Thread,
 };
@@ -26,7 +28,7 @@ use crate::{
     client,
     config::{APP_NAME, PROFILE, VERSION},
     modals::connect::ConnectDialog,
-    sidebar::{Sidebar, SidebarOutput, filter::Filter},
+    sidebar::{self, Sidebar, SidebarOutput},
 };
 use crate::{config::APP_ID, modals::connect::DialogMsg};
 use crate::{
@@ -36,7 +38,9 @@ use crate::{
 
 pub(super) struct App {
     loading: bool,
+    folders: Vec<Folder>,
     threads: Vec<Thread>,
+    active_filter: Filter,
     threads_factory: FactoryVecDeque<ThreadRow>,
     selected_ids: HashSet<String>,
     session_store: SessionStore,
@@ -49,14 +53,17 @@ pub(super) enum AppMsg {
     Quit,
     AskConnect,
     ConnectClient(String),
-    FetchSession(String),
+    FetchThreads,
     ThreadRow(ThreadRowOutput),
     SidebarFilter(Filter),
 }
 
 #[derive(Debug)]
 pub(super) enum AppCmd {
-    ThreadsLoaded(Vec<Thread>),
+    Loaded {
+        threads: Vec<Thread>,
+        folders: Vec<Folder>,
+    },
     ConnectionFailed(String),
     RefreshedSession(Session),
     ClientConnected(Session),
@@ -211,7 +218,9 @@ impl AsyncComponent for App {
 
         let model = Self {
             loading: false,
+            folders: Vec::new(),
             threads: Vec::new(),
+            active_filter: sidebar::DEFAULT_FILTER.clone(),
             threads_factory: threads,
             selected_ids: HashSet::new(),
             session_store,
@@ -249,8 +258,8 @@ impl AsyncComponent for App {
         widgets.load_window_size();
 
         let tx = sender.input_sender().clone();
-        if let Some(active_session) = model.session_store.active() {
-            let _ = tx.send(AppMsg::FetchSession(active_session.name().to_string()));
+        if model.session_store.active().is_some() {
+            let _ = tx.send(AppMsg::FetchThreads);
         } else {
             let _ = tx.send(AppMsg::AskConnect);
         }
@@ -273,16 +282,20 @@ impl AsyncComponent for App {
                 self.loading = true;
                 client::connect_and_fetch_threads(sender, client_name);
             }
-            AppMsg::FetchSession(session_name) => {
+            AppMsg::FetchThreads => {
                 self.loading = true;
 
-                let Some(session) = self.session_store.get(&session_name) else {
-                    tracing::error!(
-                        "failed to fetch session {session_name}: no session with that name"
-                    );
+                let Some(session) = self.session_store.active() else {
+                    tracing::error!("failed to fetch threads: no active session");
                     return;
                 };
-                client::fetch_threads(sender, session.clone());
+
+                client::fetch_threads(
+                    sender,
+                    session.clone(),
+                    Some(self.active_filter.clone()),
+                    self.folders.clone(),
+                );
             }
             AppMsg::ThreadRow(ThreadRowOutput::SelectionChanged { id, selected }) => {
                 if selected {
@@ -295,7 +308,10 @@ impl AsyncComponent for App {
             AppMsg::ThreadRow(ThreadRowOutput::Archive(id)) => {}
             AppMsg::ThreadRow(ThreadRowOutput::Delete(id)) => {}
             AppMsg::SidebarFilter(filter) => {
-                self.set_threads_rows(filter);
+                // TODO: check already loaded for this filter?
+                self.loading = true;
+                self.active_filter = filter;
+                sender.input(AppMsg::FetchThreads)
             }
         }
     }
@@ -307,10 +323,13 @@ impl AsyncComponent for App {
         _: &Self::Root,
     ) {
         match message {
-            AppCmd::ThreadsLoaded(emails) => {
-                self.threads = emails;
+            AppCmd::Loaded { threads, folders } => {
+                self.threads.extend(threads);
+                if !folders.is_empty() {
+                    self.folders = folders;
+                }
                 self.loading = false;
-                self.set_threads_rows(Filter::DEFAULT);
+                self.set_threads_rows();
             }
             AppCmd::ConnectionFailed(error) => {
                 tracing::error!("Connection failed: {error}");
@@ -344,11 +363,11 @@ impl App {
         });
     }
 
-    fn set_threads_rows(&mut self, filter: Filter) {
+    fn set_threads_rows(&mut self) {
         let mut guard = self.threads_factory.guard();
         guard.clear();
         for thread in &self.threads {
-            if !filter.filter_thread(thread) {
+            if !self.active_filter.filter_thread(thread) {
                 continue;
             }
             let selected = self.selected_ids.contains(&thread.id);

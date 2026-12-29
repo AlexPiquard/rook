@@ -1,5 +1,6 @@
 pub mod clients;
 pub mod errors;
+pub mod filter;
 pub mod has_id;
 pub mod mail;
 pub mod secrets;

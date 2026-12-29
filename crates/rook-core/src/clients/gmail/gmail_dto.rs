@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_with::{TimestampMilliSeconds, serde_as};
@@ -22,6 +20,12 @@ pub struct ThreadListResponse {
     pub threads: Vec<GmailThread>,
 }
 
+#[derive(Deserialize)]
+pub struct FolderListResponse {
+    #[serde(default)]
+    pub labels: Vec<GmailLabel>,
+}
+
 #[serde_as]
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,52 +40,64 @@ pub struct GmailMessage {
     pub payload: GmailMessagePayload,
 }
 
-impl Into<Message> for GmailMessage {
-    fn into(self) -> Message {
-        let folder = self.folder();
+impl GmailMessage {
+    fn folders(&self, folders: &[Folder]) -> Vec<Folder> {
+        self.label_ids
+            .iter()
+            .map(|label| {
+                if let Some(folder) = folders
+                    .iter()
+                    .find(|f| matches!(f, Folder::Custom { name, .. } if name == label))
+                {
+                    folder.clone()
+                } else {
+                    folder_from_label(label.to_string())
+                }
+            })
+            .collect()
+    }
+
+    pub(crate) fn to_message(&self, folders: &[Folder]) -> Message {
+        let folders = self.folders(folders);
         let sent_at =
             DateTime::parse_from_rfc2822(self.payload.header("Date").unwrap_or_default().trim())
                 .ok()
                 .map(|date| date.with_timezone(&Utc));
-        let mut msg = Message::new(EmailProvider::Gmail, self.id);
+        let mut msg = Message::new(EmailProvider::Gmail, self.id.clone());
         msg.subject = self
             .payload
             .header("Subject")
             .unwrap_or_default()
             .to_string();
         msg.from = self.payload.header("From").map(EmailAddress::parse);
-        msg.thread_id = self.thread_id;
-        msg.snippet = self.snippet;
+        msg.thread_id = self.thread_id.clone();
+        msg.snippet = self.snippet.clone();
         msg.sent_at = sent_at;
         msg.received_at = self.internal_date.or(sent_at).unwrap_or_else(Utc::now);
         msg.is_read = !self.label_ids.iter().any(|label| label == "UNREAD");
         msg.is_starred = self.label_ids.iter().any(|label| label == "STARRED");
-        msg.folder = folder;
+        msg.folders = folders;
         msg
     }
 }
 
-impl GmailMessage {
-    fn folder(&self) -> Folder {
-        let labels: HashSet<&str> = self.label_ids.iter().map(String::as_str).collect();
-        if labels.contains("TRASH") {
-            return Folder::Trash;
-        }
-        if labels.contains("SPAM") {
-            return Folder::Spam;
-        }
-        if labels.contains("DRAFT") {
-            return Folder::Draft;
-        }
-        if labels.contains("INBOX") {
-            return Folder::Inbox;
-        }
-        if labels.contains("SENT") {
-            return Folder::Sent;
-        }
-        // TODO: custom folders
-        Folder::Archive
+fn folder_from_label(label: String) -> Folder {
+    if label == "TRASH" {
+        return Folder::Trash;
     }
+    if label == "SPAM" {
+        return Folder::Spam;
+    }
+    if label == "DRAFT" {
+        return Folder::Draft;
+    }
+    if label == "INBOX" {
+        return Folder::Inbox;
+    }
+    if label == "SENT" {
+        return Folder::Sent;
+    }
+    Folder::Archive
 }
 
 impl HasId for GmailMessage {
@@ -110,6 +126,33 @@ struct GmailMessageHeader {
     pub value: String,
 }
 
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum LabelType {
+    System,
+    User,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct GmailLabel {
+    id: String,
+    name: String,
+    #[serde(rename = "type")]
+    r#type: LabelType,
+}
+
+impl From<&GmailLabel> for Folder {
+    fn from(value: &GmailLabel) -> Self {
+        if value.r#type == LabelType::User {
+            return Folder::Custom {
+                id: value.id.clone(),
+                name: value.name.clone(),
+            };
+        }
+        folder_from_label(value.name.clone())
+    }
+}
+
 #[derive(Deserialize)]
 pub struct GmailThread {
     pub id: String,
@@ -117,11 +160,15 @@ pub struct GmailThread {
     pub messages: Vec<GmailMessage>,
 }
 
-impl Into<Thread> for GmailThread {
-    fn into(self) -> Thread {
+impl GmailThread {
+    pub(crate) fn to_thread(&self, folders: &[Folder]) -> Thread {
         Thread {
-            id: self.id,
-            messages: self.messages.into_iter().map(GmailMessage::into).collect(),
+            id: self.id.clone(),
+            messages: self
+                .messages
+                .iter()
+                .map(|m| m.to_message(folders))
+                .collect(),
         }
     }
 }

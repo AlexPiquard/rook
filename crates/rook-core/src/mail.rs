@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use crate::has_id::HasId;
 use chrono::{DateTime, Local, Utc};
 
@@ -55,6 +57,19 @@ pub enum Folder {
     Archive,
 }
 
+impl Folder {
+    pub const DEFAULT: Folder = Folder::Inbox;
+}
+
+impl Display for Folder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Folder::Custom { id, .. } => write!(f, "{id:?}"),
+            folder => write!(f, "{folder:?}"),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Message {
     // identifiers
@@ -81,11 +96,10 @@ pub struct Message {
     pub body_html: Option<String>,
 
     // metadata
-    pub folder_ids: Vec<String>,
     pub is_read: bool,
     pub is_starred: bool,
     pub attachments: Vec<AttachmentMeta>,
-    pub folder: Folder,
+    pub folders: Vec<Folder>,
 }
 
 impl Message {
@@ -106,11 +120,10 @@ impl Message {
             snippet: String::new(),
             body_text: None,
             body_html: None,
-            folder_ids: Vec::new(),
             is_read: false,
             is_starred: false,
             attachments: Vec::new(),
-            folder: Folder::Inbox,
+            folders: Vec::new(),
         }
     }
 

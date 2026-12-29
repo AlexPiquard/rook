@@ -3,16 +3,16 @@ use relm4::factory::FactoryComponent;
 use relm4::gtk::prelude::WidgetExt;
 use relm4::gtk::{self};
 
-use crate::sidebar::filter::Filter;
+use crate::sidebar::sidebar_folder::SidebarFolder;
 
 #[derive(Debug)]
-pub(super) struct FilterRow {
-    pub(super) filter: Filter,
+pub(super) struct FolderRow {
+    pub(super) folder: SidebarFolder,
 }
 
 #[relm4::factory(pub(super))]
-impl FactoryComponent for FilterRow {
-    type Init = Filter;
+impl FactoryComponent for FolderRow {
+    type Init = SidebarFolder;
     type Input = ();
     type Output = ();
     type CommandOutput = ();
@@ -21,7 +21,7 @@ impl FactoryComponent for FilterRow {
     view! {
         gtk::ListBoxRow {
             gtk::Label {
-                set_label: &gettext(self.filter.to_string()),
+                set_label: &gettext(self.folder.to_string()),
                 set_halign: gtk::Align::Start,
                 set_margin_top: 10,
                 set_margin_bottom: 10,
@@ -36,6 +36,6 @@ impl FactoryComponent for FilterRow {
         _index: &Self::Index,
         _sender: relm4::prelude::FactorySender<Self>,
     ) -> Self {
-        Self { filter: init }
+        Self { folder: init }
     }
 }
