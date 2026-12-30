@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use gettextrs::gettext;
@@ -19,7 +19,7 @@ use gtk::{gio, glib};
 use rook_core::{
     clients,
     filter::Filter,
-    mail::Folder,
+    mail::Label,
     session::{Session, SessionStore},
     thread::Thread,
 };
@@ -38,8 +38,8 @@ use crate::{
 
 pub(super) struct App {
     loading: bool,
-    folders: Vec<Folder>,
-    threads: Vec<Thread>,
+    labels: Vec<Label>,
+    threads: HashMap<String, Thread>,
     active_filter: Filter,
     threads_factory: FactoryVecDeque<ThreadRow>,
     selected_ids: HashSet<String>,
@@ -62,7 +62,7 @@ pub(super) enum AppMsg {
 pub(super) enum AppCmd {
     Loaded {
         threads: Vec<Thread>,
-        folders: Vec<Folder>,
+        labels: Vec<Label>,
     },
     ConnectionFailed(String),
     RefreshedSession(Session),
@@ -218,8 +218,8 @@ impl AsyncComponent for App {
 
         let model = Self {
             loading: false,
-            folders: Vec::new(),
-            threads: Vec::new(),
+            labels: Vec::new(),
+            threads: HashMap::new(),
             active_filter: sidebar::DEFAULT_FILTER.clone(),
             threads_factory: threads,
             selected_ids: HashSet::new(),
@@ -294,7 +294,7 @@ impl AsyncComponent for App {
                     sender,
                     session.clone(),
                     Some(self.active_filter.clone()),
-                    self.folders.clone(),
+                    self.labels.clone(),
                 );
             }
             AppMsg::ThreadRow(ThreadRowOutput::SelectionChanged { id, selected }) => {
@@ -323,10 +323,12 @@ impl AsyncComponent for App {
         _: &Self::Root,
     ) {
         match message {
-            AppCmd::Loaded { threads, folders } => {
-                self.threads.extend(threads);
-                if !folders.is_empty() {
-                    self.folders = folders;
+            AppCmd::Loaded { threads, labels } => {
+                for thread in threads {
+                    self.threads.insert(thread.id.clone(), thread);
+                }
+                if !labels.is_empty() {
+                    self.labels = labels;
                 }
                 self.loading = false;
                 self.set_threads_rows();
@@ -366,12 +368,15 @@ impl App {
     fn set_threads_rows(&mut self) {
         let mut guard = self.threads_factory.guard();
         guard.clear();
-        for thread in &self.threads {
+        for thread in self.threads.values() {
             if !self.active_filter.filter_thread(thread) {
                 continue;
             }
             let selected = self.selected_ids.contains(&thread.id);
-            guard.push_back(ThreadRow::from_thread(thread, selected));
+            let insert_pos = (0..guard.len())
+                .find(|&i| thread.last_message().received_at > guard[i].date)
+                .unwrap_or(guard.len());
+            guard.insert(insert_pos, ThreadRow::from_thread(thread, selected));
         }
     }
 }

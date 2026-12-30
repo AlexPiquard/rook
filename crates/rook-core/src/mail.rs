@@ -47,25 +47,28 @@ pub struct AttachmentMeta {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Folder {
+pub enum Label {
+    // Inbox messages without eventual categories like "promotion"
+    Primary,
     Inbox,
     Sent,
     Draft,
     Spam,
     Trash,
-    Custom { id: String, name: String },
-    Archive,
+    ClientCustom { id: String, name: String },
+    UserCustom { id: String, name: String },
 }
 
-impl Folder {
-    pub const DEFAULT: Folder = Folder::Inbox;
+impl Label {
+    pub const DEFAULT: Label = Label::Primary;
 }
 
-impl Display for Folder {
+impl Display for Label {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Folder::Custom { id, .. } => write!(f, "{id:?}"),
-            folder => write!(f, "{folder:?}"),
+            Label::ClientCustom { id, .. } => write!(f, "{id:?}"),
+            Label::UserCustom { id, .. } => write!(f, "{id:?}"),
+            label => write!(f, "{label:?}"),
         }
     }
 }
@@ -99,7 +102,7 @@ pub struct Message {
     pub is_read: bool,
     pub is_starred: bool,
     pub attachments: Vec<AttachmentMeta>,
-    pub folders: Vec<Folder>,
+    pub labels: Vec<Label>,
 }
 
 impl Message {
@@ -123,7 +126,7 @@ impl Message {
             is_read: false,
             is_starred: false,
             attachments: Vec::new(),
-            folders: Vec::new(),
+            labels: Vec::new(),
         }
     }
 

@@ -3,12 +3,12 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 use crate::clients::gmail::gmail_dto::{
-    FolderListResponse, GmailMessage, GmailThread, MessageListResponse, ThreadListResponse,
+    GmailMessage, GmailThread, LabelListResponse, MessageListResponse, ThreadListResponse,
 };
 use crate::clients::{MailClient, get_client};
 use crate::filter::Filter;
 use crate::has_id::HasId;
-use crate::mail::{Folder, Message};
+use crate::mail::{Label, Message};
 use crate::session::Session;
 use crate::thread::Thread;
 
@@ -172,11 +172,17 @@ impl GmailClient {
 fn url_filter(filter: Option<Filter>) -> String {
     if let Some(filter) = filter {
         match filter {
-            Filter::OneFolder(folder) => format!("&labelIds={}", folder.to_string().to_uppercase()),
-            Filter::AllFolders(folder) => {
-                format!("&labelIds={}", folder.to_string().to_uppercase())
+            Filter::OneLabel(label) => format!("&labelIds={}", label.to_string().to_uppercase()),
+            Filter::AllLabels(label) => {
+                format!(
+                    "&labelIds={}&includeSpamTrash=true",
+                    label.to_string().to_uppercase()
+                )
             }
+            Filter::Primary => "&q=in:inbox category:primary".to_string(),
+            Filter::All => "".to_string(),
             Filter::Starred => "&labelIds=STARRED".to_string(),
+            Filter::Archive => "&q=-in:inbox".to_string(),
         }
     } else {
         String::new()
@@ -206,10 +212,10 @@ impl MailClient for GmailClient {
         session: &Session,
         limit: usize,
         filter: Option<Filter>,
-        folders: &[Folder],
+        labels: &[Label],
     ) -> Result<Vec<Message>> {
         let url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults={limit}&includeSpamTrash=true{}",
+            "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults={limit}{}",
             url_filter(filter)
         );
         let body = self.get(session, url).await?;
@@ -221,8 +227,8 @@ impl MailClient for GmailClient {
                 self.fetch_batch(
                     session.access_token(),
                     chunk,
-                    |id| format!("/gmail/v1/users/me/messages/{id}?format=full"),
-                    |json: GmailMessage| json.to_message(folders),
+                    |id| format!("/gmail/v1/users/me/messages/{id}?format=metadata&metadataHeaders=Date&metadataHeaders=Subject&metadataHeaders=From"),
+                    |json: GmailMessage| json.to_message(labels),
                 )
                 .await?,
             );
@@ -235,10 +241,10 @@ impl MailClient for GmailClient {
         session: &Session,
         limit: usize,
         filter: Option<Filter>,
-        folders: &[Folder],
+        labels: &[Label],
     ) -> Result<Vec<Thread>> {
         let url = format!(
-            "https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={limit}&includeSpamTrash=true{}",
+            "https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={limit}{}",
             url_filter(filter)
         );
         let body = self.get(session, url).await?;
@@ -250,8 +256,8 @@ impl MailClient for GmailClient {
                 self.fetch_batch(
                     session.access_token(),
                     chunk,
-                    |id| format!("/gmail/v1/users/me/threads/{id}?format=full"),
-                    |json: GmailThread| json.to_thread(folders),
+                    |id| format!("/gmail/v1/users/me/threads/{id}?format=metadata&metadataHeaders=Date&metadataHeaders=Subject&metadataHeaders=From"),
+                    |json: GmailThread| json.to_thread(labels),
                 )
                 .await?,
             );
@@ -259,12 +265,12 @@ impl MailClient for GmailClient {
         Ok(threads)
     }
 
-    async fn list_folders(&self, session: &Session) -> Result<Vec<Folder>> {
+    async fn list_labels(&self, session: &Session) -> Result<Vec<Label>> {
         let url = "https://gmail.googleapis.com/gmail/v1/users/me/labels".to_string();
         let body = self.get(session, url).await?;
-        let parsed: FolderListResponse = serde_json::from_str(&body)?;
-        let folders = parsed.labels.iter().map(|label| label.into()).collect();
-        Ok(folders)
+        let parsed: LabelListResponse = serde_json::from_str(&body)?;
+        let labels = parsed.labels.iter().map(|label| label.into()).collect();
+        Ok(labels)
     }
 
     /// Full OAuth2 flow: requires a Google OAuth client of type "Desktop" (id + secret from the

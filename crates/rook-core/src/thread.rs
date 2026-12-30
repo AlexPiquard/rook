@@ -1,6 +1,6 @@
 use crate::{
     has_id::HasId,
-    mail::{Folder, Message},
+    mail::{Label, Message},
 };
 
 #[derive(Debug, Clone)]
@@ -18,12 +18,19 @@ impl Thread {
         self.messages.last().expect("should not be empty")
     }
 
-    pub fn has_folder(&self, folder: &Folder) -> bool {
-        self.messages.iter().any(|f| f.folders.contains(folder))
+    pub fn has_label(&self, label: &Label) -> bool {
+        self.messages.iter().any(|m| m.labels.contains(label))
     }
 
-    pub fn all_folders(&self, folder: &Folder) -> bool {
-        self.messages.iter().all(|f| f.folders.contains(folder))
+    pub fn all_labels(&self, label: &Label) -> bool {
+        self.messages.iter().all(|m| m.labels.contains(label))
+    }
+
+    pub fn none_of_labels(&self, labels: &[Label]) -> bool {
+        !self
+            .messages
+            .iter()
+            .all(|m| m.labels.iter().any(|f| labels.contains(f)))
     }
 }
 

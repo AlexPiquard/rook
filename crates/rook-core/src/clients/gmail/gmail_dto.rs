@@ -4,7 +4,7 @@ use serde_with::{TimestampMilliSeconds, serde_as};
 
 use crate::{
     has_id::HasId,
-    mail::{EmailAddress, EmailProvider, Folder, Message},
+    mail::{EmailAddress, EmailProvider, Label, Message},
     thread::Thread,
 };
 
@@ -21,7 +21,7 @@ pub struct ThreadListResponse {
 }
 
 #[derive(Deserialize)]
-pub struct FolderListResponse {
+pub struct LabelListResponse {
     #[serde(default)]
     pub labels: Vec<GmailLabel>,
 }
@@ -41,24 +41,28 @@ pub struct GmailMessage {
 }
 
 impl GmailMessage {
-    fn folders(&self, folders: &[Folder]) -> Vec<Folder> {
-        self.label_ids
+    fn labels(&self, labels: &[Label]) -> Vec<Label> {
+        let mut ids: Vec<Label> = self.label_ids
             .iter()
-            .map(|label| {
-                if let Some(folder) = folders
+            .filter_map(|label| {
+                if let Some(label) = labels
                     .iter()
-                    .find(|f| matches!(f, Folder::Custom { name, .. } if name == label))
+                    .find(|f| matches!(f, Label::ClientCustom { id, .. } | Label::UserCustom { id, .. } if id == label))
                 {
-                    folder.clone()
+                    Some(label.clone())
                 } else {
-                    folder_from_label(label.to_string())
+                    label_from_str(label)
                 }
             })
-            .collect()
+            .collect();
+        if ids.contains(&Label::Inbox) && !ids.iter().any(|label| matches!(label, Label::ClientCustom { id, .. } | Label::UserCustom { id, .. } if id.starts_with("CATEGORY_") && id != "CATEGORY_PERSONAL" && id != "CATEGORY_UPDATES")) {
+            ids.push(Label::Primary);
+        }
+        ids
     }
 
-    pub(crate) fn to_message(&self, folders: &[Folder]) -> Message {
-        let folders = self.folders(folders);
+    pub(crate) fn to_message(&self, labels: &[Label]) -> Message {
+        let labels = self.labels(labels);
         let sent_at =
             DateTime::parse_from_rfc2822(self.payload.header("Date").unwrap_or_default().trim())
                 .ok()
@@ -76,28 +80,21 @@ impl GmailMessage {
         msg.received_at = self.internal_date.or(sent_at).unwrap_or_else(Utc::now);
         msg.is_read = !self.label_ids.iter().any(|label| label == "UNREAD");
         msg.is_starred = self.label_ids.iter().any(|label| label == "STARRED");
-        msg.folders = folders;
+        msg.labels = labels;
         msg
     }
 }
 
-fn folder_from_label(label: String) -> Folder {
-    if label == "TRASH" {
-        return Folder::Trash;
+fn label_from_str(label: &str) -> Option<Label> {
+    match label {
+        "TRASH" => Some(Label::Trash),
+        "SPAM" => Some(Label::Spam),
+        "DRAFT" => Some(Label::Draft),
+        "INBOX" => Some(Label::Inbox),
+        "SENT" => Some(Label::Sent),
+        "CATEGORY_PERSONAL" => Some(Label::Primary),
+        _ => None,
     }
-    if label == "SPAM" {
-        return Folder::Spam;
-    }
-    if label == "DRAFT" {
-        return Folder::Draft;
-    }
-    if label == "INBOX" {
-        return Folder::Inbox;
-    }
-    if label == "SENT" {
-        return Folder::Sent;
-    }
-    Folder::Archive
 }
 
 impl HasId for GmailMessage {
@@ -141,15 +138,18 @@ pub(crate) struct GmailLabel {
     r#type: LabelType,
 }
 
-impl From<&GmailLabel> for Folder {
+impl From<&GmailLabel> for Label {
     fn from(value: &GmailLabel) -> Self {
         if value.r#type == LabelType::User {
-            return Folder::Custom {
+            return Label::UserCustom {
                 id: value.id.clone(),
                 name: value.name.clone(),
             };
         }
-        folder_from_label(value.name.clone())
+        label_from_str(&value.name).unwrap_or_else(|| Label::ClientCustom {
+            id: value.id.clone(),
+            name: value.name.clone(),
+        })
     }
 }
 
@@ -161,14 +161,10 @@ pub struct GmailThread {
 }
 
 impl GmailThread {
-    pub(crate) fn to_thread(&self, folders: &[Folder]) -> Thread {
+    pub(crate) fn to_thread(&self, labels: &[Label]) -> Thread {
         Thread {
             id: self.id.clone(),
-            messages: self
-                .messages
-                .iter()
-                .map(|m| m.to_message(folders))
-                .collect(),
+            messages: self.messages.iter().map(|m| m.to_message(labels)).collect(),
         }
     }
 }

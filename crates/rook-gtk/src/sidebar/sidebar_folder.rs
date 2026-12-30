@@ -1,40 +1,43 @@
 use std::fmt::Display;
 
-use rook_core::{filter::Filter, mail::Folder};
+use rook_core::{filter::Filter, mail::Label};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SidebarFolder {
-    Inbox,
+    Primary,
     Starred,
     Sent,
     Draft,
+    All,
     Spam,
     Trash,
     Archive,
 }
 
 impl SidebarFolder {
-    pub const ALL: [Self; 7] = [
-        SidebarFolder::Inbox,
+    pub const ALL: [Self; 8] = [
+        SidebarFolder::Primary,
         SidebarFolder::Starred,
         SidebarFolder::Sent,
         SidebarFolder::Draft,
+        SidebarFolder::All,
         SidebarFolder::Spam,
         SidebarFolder::Trash,
         SidebarFolder::Archive,
     ];
 
-    pub const DEFAULT: SidebarFolder = SidebarFolder::Inbox;
+    pub const DEFAULT: SidebarFolder = SidebarFolder::Primary;
 
     pub fn filter(&self) -> Filter {
         match self {
-            Self::Inbox => Filter::OneFolder(Folder::Inbox),
+            Self::Primary => Filter::Primary,
             Self::Starred => Filter::Starred,
-            Self::Sent => Filter::OneFolder(Folder::Sent),
-            Self::Draft => Filter::OneFolder(Folder::Draft),
-            Self::Spam => Filter::AllFolders(Folder::Spam),
-            Self::Trash => Filter::AllFolders(Folder::Trash),
-            Self::Archive => Filter::AllFolders(Folder::Archive),
+            Self::Sent => Filter::OneLabel(Label::Sent),
+            Self::Draft => Filter::OneLabel(Label::Draft),
+            Self::All => Filter::All,
+            Self::Spam => Filter::AllLabels(Label::Spam),
+            Self::Trash => Filter::AllLabels(Label::Trash),
+            Self::Archive => Filter::Archive,
         }
     }
 }

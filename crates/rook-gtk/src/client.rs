@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use relm4::{AsyncComponentSender, Sender};
 use rook_core::filter::Filter;
-use rook_core::mail::Folder;
+use rook_core::mail::Label;
 use std::pin::Pin;
 
 use rook_core::clients::{self, MailClient};
@@ -16,10 +16,10 @@ pub fn fetch_threads(
     sender: AsyncComponentSender<App>,
     session: Session,
     filter: Option<Filter>,
-    folders: Vec<Folder>,
+    labels: Vec<Label>,
 ) {
     command(&sender, session, move |tx, mut session| async move {
-        fetch_folders_and_threads(tx, &mut session, filter, folders).await
+        fetch_labels_and_threads(tx, &mut session, filter, labels).await
     });
 }
 
@@ -30,7 +30,7 @@ pub fn connect_and_fetch_threads(sender: AsyncComponentSender<App>, client_name:
             Err(e) => return AppCmd::ConnectionFailed(format!("{e:#}")),
         };
         let _ = tx.send(AppCmd::ClientConnected(session.clone()));
-        fetch_folders_and_threads(
+        fetch_labels_and_threads(
             tx,
             &mut session,
             Some(sidebar::DEFAULT_FILTER.clone()),
@@ -40,26 +40,26 @@ pub fn connect_and_fetch_threads(sender: AsyncComponentSender<App>, client_name:
     });
 }
 
-async fn fetch_folders_and_threads(
+async fn fetch_labels_and_threads(
     tx: Sender<AppCmd>,
     session: &mut Session,
     filter: Option<Filter>,
-    folders: Vec<Folder>,
+    labels: Vec<Label>,
 ) -> AppCmd {
-    let folders = if folders.is_empty() {
-        match get(&tx, session, (), |s, c, _| c.list_folders(s)).await {
-            Ok(folders) => folders,
+    let labels = if labels.is_empty() {
+        match get(&tx, session, (), |s, c, _| c.list_labels(s)).await {
+            Ok(labels) => labels,
             Err(e) => return AppCmd::ConnectionFailed(format!("{e:#}")),
         }
     } else {
-        folders
+        labels
     };
-    match get(&tx, session, &folders, |s, c, f| {
+    match get(&tx, session, &labels, |s, c, f| {
         c.list_threads(s, 25, filter.clone(), f)
     })
     .await
     {
-        Ok(threads) => AppCmd::Loaded { threads, folders },
+        Ok(threads) => AppCmd::Loaded { threads, labels },
         Err(e) => AppCmd::ConnectionFailed(format!("{e:#}")),
     }
 }

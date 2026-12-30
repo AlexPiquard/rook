@@ -1,3 +1,4 @@
+use chrono::{DateTime, Utc};
 use gettextrs::gettext;
 use relm4::factory::FactoryComponent;
 use relm4::gtk::prelude::{BoxExt, ButtonExt, CheckButtonExt, OrientableExt, WidgetExt};
@@ -9,6 +10,7 @@ pub struct ThreadRow {
     id: String,
     selected: bool,
     unread: bool,
+    pub date: DateTime<Utc>,
 
     sender_display: String,
     subject_display: String,
@@ -164,6 +166,7 @@ impl ThreadRow {
             id: thread.id.to_owned(),
             selected,
             unread: !thread.messages.iter().all(|msg| msg.is_read),
+            date: last_msg.received_at,
             sender_display,
             subject_display,
             snippet: last_msg.clean_snippet(),

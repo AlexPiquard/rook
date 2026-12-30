@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use reqwest::tls::Version;
 
 use crate::filter::Filter;
-use crate::mail::{Folder, Message};
+use crate::mail::{Label, Message};
 use crate::session::Session;
 use crate::thread::Thread;
 
@@ -25,16 +25,16 @@ pub trait MailClient: Send + Sync {
         session: &Session,
         limit: usize,
         filter: Option<Filter>,
-        folders: &[Folder],
+        labels: &[Label],
     ) -> Result<Vec<Message>>;
     async fn list_threads(
         &self,
         session: &Session,
         limit: usize,
         filter: Option<Filter>,
-        folders: &[Folder],
+        labels: &[Label],
     ) -> Result<Vec<Thread>>;
-    async fn list_folders(&self, session: &Session) -> Result<Vec<Folder>>;
+    async fn list_labels(&self, session: &Session) -> Result<Vec<Label>>;
 
     async fn auth(&self, client_id: &str, client_secret: &str) -> Result<Session>;
 
