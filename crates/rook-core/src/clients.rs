@@ -1,8 +1,8 @@
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
 use async_trait::async_trait;
+use oauth2::HttpClientError;
 use reqwest::tls::Version;
 
 use crate::filter::Filter;
@@ -26,38 +26,91 @@ pub trait MailClient: Send + Sync {
         limit: usize,
         filter: Option<Filter>,
         labels: &[Label],
-    ) -> Result<Vec<Message>>;
+    ) -> Result<Vec<Message>, ClientError>;
     async fn list_threads(
         &self,
         session: &Session,
         limit: usize,
         filter: Option<Filter>,
         labels: &[Label],
-    ) -> Result<Vec<Thread>>;
-    async fn list_labels(&self, session: &Session) -> Result<Vec<Label>>;
+    ) -> Result<Vec<Thread>, ClientError>;
+    async fn list_labels(&self, session: &Session) -> Result<Vec<Label>, ClientError>;
 
-    async fn auth(&self, client_id: &str, client_secret: &str) -> Result<Session>;
+    async fn auth(
+        &self,
+        session: Option<Session>,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<Session, ClientError>;
 
-    async fn get(&self, session: &Session, url: String) -> Result<String> {
+    async fn get(&self, session: &Session, url: String) -> Result<String, ClientError> {
         let response = self
             .handle_response(
-                get_client()?
+                get_client()
                     .get(url)
                     .bearer_auth(session.access_token())
                     .send()
-                    .await?,
+                    .await,
             )
             .await?;
-        Ok(response.text().await?)
+        Ok(response.text().await.map_err(|e| self.parse_error(e))?)
     }
 
-    async fn handle_response(&self, response: reqwest::Response) -> Result<reqwest::Response> {
-        let response = response
-            .error_for_status()
-            .with_context(|| format!("{} API error", self.client_name()))?;
+    fn parse_error(&self, error: reqwest::Error) -> ClientError {
+        ClientError::ApiResponse {
+            client_name: self.client_name().to_string(),
+            source: error,
+        }
+    }
 
+    fn batch_error(&self, error: String) -> ClientError {
+        ClientError::Batch {
+            client_name: self.client_name().to_string(),
+            error,
+        }
+    }
+
+    async fn handle_response(
+        &self,
+        response: Result<reqwest::Response, reqwest::Error>,
+    ) -> Result<reqwest::Response, ClientError> {
+        let response = response
+            .map_err(|e| self.parse_error(e))?
+            .error_for_status()
+            .map_err(|e| self.parse_error(e))?;
         Ok(response)
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("{client_name} API error: {source}")]
+    ApiResponse {
+        client_name: String,
+        #[source]
+        source: reqwest::Error,
+    },
+
+    #[error("{client_name} batch error: {error}")]
+    Batch { client_name: String, error: String },
+
+    #[error(transparent)]
+    OAuthUrlParse(#[from] oauth2::url::ParseError),
+
+    #[error(transparent)]
+    OAuthToken(
+        #[from]
+        oauth2::RequestTokenError<
+            HttpClientError<reqwest::Error>,
+            oauth2::StandardErrorResponse<oauth2::basic::BasicErrorResponseType>,
+        >,
+    ),
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
 }
 
 pub static GMAIL: gmail::GmailClient = gmail::GmailClient;
@@ -72,8 +125,8 @@ pub fn from_session(session: &Session) -> &'static dyn MailClient {
     get(session.client_name()).expect("session should reference an existing client")
 }
 
-pub fn get_client() -> Result<&'static reqwest::Client> {
-    HTTP_CLIENT.get().context("undefined http client")
+pub fn get_client() -> &'static reqwest::Client {
+    HTTP_CLIENT.get().expect("http client should be defined")
 }
 
 pub fn init_http_client(app_name: &str, app_version: &str) {
@@ -93,11 +146,6 @@ fn build_client(user_agent: &str) -> reqwest::Client {
         .expect("failed to build HTTP client")
 }
 
-pub fn is_unauthorized(error: &anyhow::Error) -> bool {
-    if let Some(reqwest_err) = error.downcast_ref::<reqwest::Error>()
-        && reqwest_err.status() == Some(reqwest::StatusCode::UNAUTHORIZED)
-    {
-        return true;
-    }
-    false
+pub fn is_unauthorized(error: &ClientError) -> bool {
+    matches!(error, ClientError::ApiResponse { source, .. } if source.status() == Some(reqwest::StatusCode::UNAUTHORIZED))
 }

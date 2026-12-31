@@ -1,4 +1,3 @@
-use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 /// A saved credential for one account.
@@ -10,6 +9,7 @@ pub enum StoredCredential {
         client_secret: Option<String>,
         access_token: String,
         refresh_token: Option<String>,
+        expired: bool,
     },
     Password(String),
 }
@@ -31,7 +31,7 @@ impl CredentialStore {
         }
     }
 
-    pub async fn get(&self, account: &str) -> Result<Option<StoredCredential>> {
+    pub async fn get(&self, account: &str) -> Result<Option<StoredCredential>, CredentialError> {
         self.with_entry(account, async |keyring, attributes| {
             keyring.unlock().await?;
             let items = keyring.search_items(attributes).await?;
@@ -47,7 +47,7 @@ impl CredentialStore {
         .await
     }
 
-    pub async fn set(&self, account: &str, cred: StoredCredential) -> Result<()> {
+    pub async fn set(&self, account: &str, cred: StoredCredential) -> Result<(), CredentialError> {
         let password = serde_json::to_string(&cred)?;
         self.with_entry(account, async |keyring, attributes| {
             keyring
@@ -57,14 +57,14 @@ impl CredentialStore {
                     password.as_bytes(),
                     true,
                 )
-                .await
-                .map_err(anyhow::Error::msg)
+                .await?;
+            Ok(())
         })
         .await
     }
 
     /// Removing a missing entry is a no-op, not an error.
-    pub async fn remove(&self, account: &str) -> Result<()> {
+    pub async fn remove(&self, account: &str) -> Result<(), CredentialError> {
         self.with_entry(account, async |keyring, attributes| {
             match keyring.delete(attributes).await {
                 Ok(()) => Ok(()),
@@ -78,17 +78,29 @@ impl CredentialStore {
     async fn with_entry<T>(
         &self,
         account: &str,
-        f: impl AsyncFnOnce(&oo7::Keyring, &[(&str, &str); 1]) -> Result<T>,
-    ) -> Result<T> {
+        f: impl AsyncFnOnce(&oo7::Keyring, &[(&str, &str); 1]) -> Result<T, CredentialError>,
+    ) -> Result<T, CredentialError> {
         let attributes = &[("account", account)];
         if let Some(keyring) = self.keyring.get() {
             f(keyring, attributes).await
         } else {
             let keyring = oo7::Keyring::new().await?;
-            self.keyring.set(keyring)?;
+            self.keyring.set(keyring).expect("should be empty");
             f(self.keyring.get().expect("just defined"), attributes).await
         }
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum CredentialError {
+    #[error(transparent)]
+    Keyring(#[from] oo7::Error),
+
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+
+    #[error(transparent)]
+    Utf8(#[from] std::string::FromUtf8Error),
 }
 
 // #[cfg(test)]

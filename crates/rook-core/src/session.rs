@@ -4,12 +4,15 @@ use std::{
     sync::Arc,
 };
 
-use anyhow::{Context, Result};
-use oauth2::{ClientId, ClientSecret, RefreshToken, TokenResponse, TokenUrl, basic::BasicClient};
+use oauth2::{
+    ClientId, ClientSecret, HttpClientError, RefreshToken, RequestTokenError, TokenResponse,
+    TokenUrl,
+    basic::{BasicClient, BasicErrorResponseType},
+};
 use rand::RngExt;
 use tokio::fs;
 
-use crate::secrets::{CredentialStore, StoredCredential};
+use crate::secrets::{CredentialError, CredentialStore, StoredCredential};
 
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct SessionStore {
@@ -31,7 +34,7 @@ impl SessionStore {
         }
     }
 
-    async fn load_file(path: &Path) -> Result<Option<SessionStore>> {
+    async fn load_file(path: &Path) -> Result<Option<SessionStore>, SessionError> {
         if !path.exists() {
             return Ok(None);
         }
@@ -46,8 +49,12 @@ impl SessionStore {
         Ok(Some(store))
     }
 
-    pub async fn load(data_dir: PathBuf) -> Result<SessionStore> {
-        let file_path = data_dir.join("rook/sessions.json");
+    pub fn file_path(data_dir: PathBuf) -> PathBuf {
+        data_dir.join("rook/sessions.json")
+    }
+
+    pub async fn load(data_dir: PathBuf) -> Result<SessionStore, SessionError> {
+        let file_path = Self::file_path(data_dir);
         match Self::load_file(&file_path).await {
             Ok(Some(s)) => Ok(s),
             Ok(None) => Ok(Self::default(file_path)),
@@ -70,11 +77,14 @@ impl SessionStore {
         self.sessions.get(&name).unwrap()
     }
 
-    pub async fn persist_creds(&self, session: &Session) -> Result<()> {
-        self.creds.set(&session.name, session.to_credential()).await
+    pub async fn persist_creds(&self, session: &Session) -> Result<(), SessionError> {
+        self.creds
+            .set(&session.name, session.to_credential())
+            .await?;
+        Ok(())
     }
 
-    pub async fn save(&self) -> Result<()> {
+    pub async fn save(&self) -> Result<(), SessionError> {
         if let Some(parent) = self.file_path.parent() {
             fs::create_dir_all(parent).await?;
         }
@@ -137,6 +147,8 @@ pub struct Session {
     access_token: String,
     #[serde(skip)]
     refresh_token: Option<String>,
+    #[serde(skip)]
+    expired: bool,
 }
 
 impl Session {
@@ -154,6 +166,7 @@ impl Session {
             client_secret,
             access_token,
             refresh_token,
+            expired: false,
         }
     }
 
@@ -174,19 +187,47 @@ impl Session {
         &self.access_token
     }
 
-    pub async fn refresh(&mut self, token_url: String) -> Result<()> {
+    pub fn expired(&self) -> bool {
+        self.expired
+    }
+
+    pub fn expire(&mut self) {
+        self.refresh_token = None;
+        self.expired = true;
+    }
+
+    pub fn update(
+        &mut self,
+        client_id: String,
+        client_secret: String,
+        access_token: String,
+        refresh_token: Option<String>,
+    ) {
+        self.client_id = client_id;
+        self.client_secret = client_secret;
+        self.access_token = access_token;
+        self.refresh_token = refresh_token;
+        self.expired = false;
+    }
+
+    pub async fn refresh(&mut self, token_url: String) -> Result<(), SessionError> {
         let refresh_token = self
             .refresh_token
             .clone()
-            .context("no refresh token: authenticate again")?;
+            .ok_or(SessionError::ReauthRequired)?;
         let client = BasicClient::new(ClientId::new(self.client_id.clone()))
             .set_client_secret(ClientSecret::new(self.client_secret.clone()))
-            .set_token_uri(TokenUrl::new(token_url)?);
+            .set_token_uri(TokenUrl::new(token_url).expect("url should be valid"));
         let token = client
             .exchange_refresh_token(&RefreshToken::new(refresh_token))
             .request_async(&reqwest::Client::new())
             .await?;
+
         self.access_token = token.access_token().secret().clone();
+        if let Some(new_rt) = token.refresh_token() {
+            self.refresh_token = Some(new_rt.secret().clone());
+        }
+
         Ok(())
     }
 
@@ -197,26 +238,82 @@ impl Session {
             client_secret: Some(self.client_secret.clone()),
             access_token: self.access_token.clone(),
             refresh_token: self.refresh_token.clone(),
+            expired: self.expired,
         }
     }
 
-    async fn load_credentials(&mut self, creds: Option<StoredCredential>) -> Result<()> {
+    async fn load_credentials(
+        &mut self,
+        creds: Option<StoredCredential>,
+    ) -> Result<(), SessionError> {
         let Some(StoredCredential::OAuth {
             client_name,
             client_id,
             client_secret,
             access_token,
             refresh_token,
+            expired,
         }) = creds
         else {
-            anyhow::bail!("unimplemented password session load");
+            unimplemented!();
         };
         self.client_name = client_name;
         self.client_id = client_id;
         self.client_secret = client_secret.unwrap_or_default();
         self.access_token = access_token;
         self.refresh_token = refresh_token;
+        self.expired = expired;
 
         Ok(())
     }
+}
+
+impl
+    From<
+        RequestTokenError<
+            HttpClientError<oauth2::reqwest::Error>,
+            oauth2::basic::BasicErrorResponse,
+        >,
+    > for SessionError
+{
+    fn from(
+        err: RequestTokenError<
+            HttpClientError<oauth2::reqwest::Error>,
+            oauth2::basic::BasicErrorResponse,
+        >,
+    ) -> Self {
+        match err {
+            RequestTokenError::ServerResponse(server_err)
+                if *server_err.error() == BasicErrorResponseType::InvalidGrant =>
+            {
+                SessionError::ReauthRequired
+            }
+            RequestTokenError::Request(req_err) => SessionError::TemporaryNetwork(req_err),
+            other => SessionError::OAuth(other.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SessionError {
+    #[error("Google session expired or revoked, reconnection required")]
+    ReauthRequired,
+
+    #[error("Temporary network error")]
+    TemporaryNetwork(#[source] HttpClientError<oauth2::reqwest::Error>),
+
+    #[error(transparent)]
+    Credential(#[from] CredentialError),
+
+    #[error(transparent)]
+    Url(#[from] oauth2::url::ParseError),
+
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+
+    #[error("OAuth error: {0}")]
+    OAuth(String),
 }

@@ -5,14 +5,13 @@ use std::net::{TcpListener, TcpStream};
 use crate::clients::gmail::gmail_dto::{
     GmailMessage, GmailThread, LabelListResponse, MessageListResponse, ThreadListResponse,
 };
-use crate::clients::{MailClient, get_client};
+use crate::clients::{ClientError, MailClient, get_client};
 use crate::filter::Filter;
 use crate::has_id::HasId;
 use crate::mail::{Label, Message};
 use crate::session::Session;
 use crate::thread::Thread;
 
-use anyhow::{Context, Result};
 use async_trait::async_trait;
 use oauth2::{
     AuthUrl, AuthorizationCode, ClientId, ClientSecret, CsrfToken, PkceCodeChallenge, RedirectUrl,
@@ -31,7 +30,7 @@ const BATCH_SIZE: usize = 50;
 
 /// Waits on the localhost listener for the browser to come back with the
 /// authorization code in the URL (`?code=...`)
-fn wait_for_code(listener: TcpListener) -> Result<String> {
+fn wait_for_code(listener: TcpListener) -> Result<String, ClientError> {
     for stream in listener.incoming() {
         let mut stream = stream?;
         let mut buf = [0u8; 1024];
@@ -66,60 +65,6 @@ fn respond(stream: &mut TcpStream, body: &str) {
 
 pub struct GmailClient;
 
-fn boundary_from_content_type(content_type: &str) -> Option<&str> {
-    content_type
-        .split(';')
-        .find_map(|part| part.trim().strip_prefix("boundary="))
-        .map(|boundary| boundary.trim_matches('"'))
-}
-
-fn parse_batch_response<T: HasId, R: DeserializeOwned>(
-    content_type: &str,
-    response_body: &str,
-    into: impl Fn(R) -> T,
-    ids: &[impl HasId],
-) -> Result<Vec<T>> {
-    let boundary = boundary_from_content_type(content_type)
-        .context("Gmail batch response: missing multipart boundary")?;
-    let delimiter = format!("--{boundary}");
-
-    let mut map = HashMap::new();
-    for (index, part) in response_body.split(&delimiter).enumerate() {
-        let part = part.trim_start_matches(['\r', '\n']);
-        if part.is_empty() || part.starts_with("--") {
-            continue;
-        }
-
-        let mut sections = part.splitn(3, "\r\n\r\n");
-        let _part_headers = sections.next().unwrap_or_default();
-        let http_headers = sections.next().unwrap_or_default();
-        let json = sections.next().unwrap_or_default();
-
-        let part_status: u16 = http_headers
-            .lines()
-            .next()
-            .and_then(|line| line.split_whitespace().nth(1))
-            .and_then(|code| code.parse().ok())
-            .unwrap_or(0);
-
-        if !(200..300).contains(&part_status) {
-            anyhow::bail!("Gmail API {part_status} (batch part {index}): {json}");
-        }
-
-        let value: R = serde_json::from_str(json)?;
-        let item = into(value);
-        map.insert(item.id().to_owned(), item);
-    }
-
-    ids.iter()
-        .map(|identifiable| {
-            map.remove(identifiable.id()).with_context(|| {
-                format!("Gmail batch response: missing item {}", identifiable.id())
-            })
-        })
-        .collect()
-}
-
 impl GmailClient {
     async fn fetch_batch<T: HasId, R: DeserializeOwned>(
         &self,
@@ -127,7 +72,7 @@ impl GmailClient {
         ids: &[impl HasId],
         get_url: impl Fn(&str) -> String,
         into: impl Fn(R) -> T,
-    ) -> Result<Vec<T>> {
+    ) -> Result<Vec<T>, ClientError> {
         let mut body = String::new();
         for (index, item) in ids.iter().enumerate() {
             body.push_str(&format!(
@@ -144,7 +89,7 @@ impl GmailClient {
 
         let response = self
             .handle_response(
-                get_client()?
+                get_client()
                     .post(GMAIL_BATCH_URL)
                     .bearer_auth(access_token)
                     .header(
@@ -153,7 +98,7 @@ impl GmailClient {
                     )
                     .body(body)
                     .send()
-                    .await?,
+                    .await,
             )
             .await?;
 
@@ -163,9 +108,67 @@ impl GmailClient {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_string();
-        let response_body = response.text().await?;
+        let response_body = response.text().await.map_err(|e| self.parse_error(e))?;
 
-        parse_batch_response(&content_type, &response_body, into, ids)
+        self.parse_batch_response(&content_type, &response_body, into, ids)
+    }
+
+    fn boundary_from_content_type<'a>(&self, content_type: &'a str) -> Option<&'a str> {
+        content_type
+            .split(';')
+            .find_map(|part| part.trim().strip_prefix("boundary="))
+            .map(|boundary| boundary.trim_matches('"'))
+    }
+
+    fn parse_batch_response<T: HasId, R: DeserializeOwned>(
+        &self,
+        content_type: &str,
+        response_body: &str,
+        into: impl Fn(R) -> T,
+        ids: &[impl HasId],
+    ) -> Result<Vec<T>, ClientError> {
+        let boundary = self
+            .boundary_from_content_type(content_type)
+            .ok_or(self.batch_error("missing multipart boundary".to_string()))?;
+        let delimiter = format!("--{boundary}");
+
+        let mut map = HashMap::new();
+        for (index, part) in response_body.split(&delimiter).enumerate() {
+            let part = part.trim_start_matches(['\r', '\n']);
+            if part.is_empty() || part.starts_with("--") {
+                continue;
+            }
+
+            let mut sections = part.splitn(3, "\r\n\r\n");
+            let _part_headers = sections.next().unwrap_or_default();
+            let http_headers = sections.next().unwrap_or_default();
+            let json = sections.next().unwrap_or_default();
+
+            let part_status: u16 = http_headers
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .and_then(|code| code.parse().ok())
+                .unwrap_or(0);
+
+            if !(200..300).contains(&part_status) {
+                return Err(ClientError::Batch {
+                    client_name: self.client_name().to_string(),
+                    error: format!("{} (batch {}): {json}", part_status, index),
+                });
+            }
+
+            let value: R = serde_json::from_str(json)?;
+            let item = into(value);
+            map.insert(item.id().to_owned(), item);
+        }
+
+        ids.iter()
+            .map(|identifiable| {
+                map.remove(identifiable.id())
+                    .ok_or(self.batch_error(format!("missing item {}", identifiable.id())))
+            })
+            .collect()
     }
 }
 
@@ -213,7 +216,7 @@ impl MailClient for GmailClient {
         limit: usize,
         filter: Option<Filter>,
         labels: &[Label],
-    ) -> Result<Vec<Message>> {
+    ) -> Result<Vec<Message>, ClientError> {
         let url = format!(
             "https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults={limit}{}",
             url_filter(filter)
@@ -242,7 +245,7 @@ impl MailClient for GmailClient {
         limit: usize,
         filter: Option<Filter>,
         labels: &[Label],
-    ) -> Result<Vec<Thread>> {
+    ) -> Result<Vec<Thread>, ClientError> {
         let url = format!(
             "https://gmail.googleapis.com/gmail/v1/users/me/threads?maxResults={limit}{}",
             url_filter(filter)
@@ -265,7 +268,7 @@ impl MailClient for GmailClient {
         Ok(threads)
     }
 
-    async fn list_labels(&self, session: &Session) -> Result<Vec<Label>> {
+    async fn list_labels(&self, session: &Session) -> Result<Vec<Label>, ClientError> {
         let url = "https://gmail.googleapis.com/gmail/v1/users/me/labels".to_string();
         let body = self.get(session, url).await?;
         let parsed: LabelListResponse = serde_json::from_str(&body)?;
@@ -273,10 +276,12 @@ impl MailClient for GmailClient {
         Ok(labels)
     }
 
-    /// Full OAuth2 flow: requires a Google OAuth client of type "Desktop" (id + secret from the
-    /// JSON downloaded in the console). If `open_browser` is true, the authorization URL is
-    /// opened in the default browser via `xdg-open`.
-    async fn auth(&self, client_id: &str, client_secret: &str) -> Result<Session> {
+    async fn auth(
+        &self,
+        session: Option<Session>,
+        client_id: &str,
+        client_secret: &str,
+    ) -> Result<Session, ClientError> {
         // Ephemeral port: Google accepts any port on 127.0.0.1 for "Desktop" clients
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
@@ -298,7 +303,6 @@ impl MailClient for GmailClient {
             .set_pkce_challenge(pkce_challenge)
             .url();
 
-        tracing::info!("Open this URL in your browser and sign in:\n{auth_url}\n");
         let _ = std::process::Command::new("xdg-open")
             .arg(auth_url.as_str())
             .spawn();
@@ -308,16 +312,28 @@ impl MailClient for GmailClient {
         let token = client
             .exchange_code(AuthorizationCode::new(code))
             .set_pkce_verifier(pkce_verifier)
-            .request_async(get_client()?)
+            .request_async(get_client())
             .await?;
 
-        Ok(Session::new(
-            self.client_name().to_string(),
-            client_id.to_string(),
-            client_secret.to_string(),
-            token.access_token().secret().clone(),
-            token.refresh_token().map(|t| t.secret().clone()),
-        ))
+        let access_token = token.access_token().secret().clone();
+        let refresh_token = token.refresh_token().map(|t| t.secret().clone());
+        if let Some(mut session) = session {
+            session.update(
+                client_id.to_string(),
+                client_secret.to_string(),
+                access_token,
+                refresh_token,
+            );
+            Ok(session)
+        } else {
+            Ok(Session::new(
+                self.client_name().to_string(),
+                client_id.to_string(),
+                client_secret.to_string(),
+                access_token,
+                refresh_token,
+            ))
+        }
     }
 }
 

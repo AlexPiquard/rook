@@ -24,13 +24,13 @@ use rook_core::{
     thread::Thread,
 };
 
+use crate::{config::APP_ID, modals::connect::DialogMsg};
 use crate::{
-    client,
     config::{APP_NAME, PROFILE, VERSION},
     modals::connect::ConnectDialog,
+    services,
     sidebar::{self, Sidebar, SidebarOutput},
 };
-use crate::{config::APP_ID, modals::connect::DialogMsg};
 use crate::{
     modals::{about::AboutDialog, connect::DialogOutput, shortcuts::ShortcutsDialog},
     threads::{thread_row::ThreadRow, thread_row::ThreadRowOutput},
@@ -53,6 +53,7 @@ pub(super) enum AppMsg {
     Quit,
     AskConnect,
     ConnectClient(String),
+    ReconnectClient,
     FetchThreads,
     ThreadRow(ThreadRowOutput),
     SidebarFilter(Filter),
@@ -64,7 +65,7 @@ pub(super) enum AppCmd {
         threads: Vec<Thread>,
         labels: Vec<Label>,
     },
-    ConnectionFailed(String),
+    ConnectionFailed(services::ServiceError),
     RefreshedSession(Session),
     ClientConnected(Session),
 }
@@ -147,6 +148,15 @@ impl AsyncComponent for App {
                             }
                         },
 
+                        add_top_bar = &adw::Banner {
+                            #[watch]
+                            set_revealed: model.session_store.active().map(Session::expired).unwrap_or(false),
+                            #[watch]
+                            set_title: &gettext("Session expired, please reconnect."),
+                            set_button_label: Some("Reconnect"),
+                            connect_button_clicked => AppMsg::ReconnectClient,
+                        },
+
                         #[wrap(Some)]
                         set_content = &gtk::Box {
                             add_css_class: "background",
@@ -208,7 +218,7 @@ impl AsyncComponent for App {
             Ok(s) => s,
             Err(e) => {
                 tracing::error!("failed to load sessions: {e:#}");
-                SessionStore::default(glib::user_data_dir())
+                SessionStore::default(SessionStore::file_path(glib::user_data_dir()))
             }
         };
 
@@ -280,17 +290,44 @@ impl AsyncComponent for App {
                 .emit(DialogMsg::Open(root.clone().upcast())),
             AppMsg::ConnectClient(client_name) => {
                 self.loading = true;
-                client::connect_and_fetch_threads(sender, client_name);
+
+                services::connect_and_fetch_threads(
+                    sender,
+                    client_name,
+                    None,
+                    Some(self.active_filter.clone()),
+                );
             }
-            AppMsg::FetchThreads => {
+            AppMsg::ReconnectClient => {
                 self.loading = true;
 
+                let Some(session) = self.session_store.active() else {
+                    tracing::error!("failed to reconnect: no active session");
+                    return;
+                };
+
+                let client_name = session.client_name().to_string();
+
+                services::connect_and_fetch_threads(
+                    sender,
+                    client_name,
+                    Some(session.clone()),
+                    Some(self.active_filter.clone()),
+                );
+            }
+            AppMsg::FetchThreads => {
                 let Some(session) = self.session_store.active() else {
                     tracing::error!("failed to fetch threads: no active session");
                     return;
                 };
 
-                client::fetch_threads(
+                if session.expired() {
+                    return;
+                }
+
+                self.loading = true;
+
+                services::fetch_threads(
                     sender,
                     session.clone(),
                     Some(self.active_filter.clone()),
@@ -333,10 +370,21 @@ impl AsyncComponent for App {
                 self.loading = false;
                 self.set_threads_rows();
             }
-            AppCmd::ConnectionFailed(error) => {
-                tracing::error!("Connection failed: {error}");
-                self.loading = false;
-            }
+            AppCmd::ConnectionFailed(error) => match error {
+                services::ServiceError::ReauthRequired => {
+                    self.session_store.active_mut().unwrap().expire();
+                    self.save_session(self.session_store.active().unwrap().clone(), false);
+                    self.loading = false;
+                }
+                services::ServiceError::MissingEnv(env) => {
+                    tracing::error!("Missing env var {env}");
+                    self.loading = false;
+                }
+                services::ServiceError::Other(other) => {
+                    tracing::error!("Connection failed: {other}");
+                    self.loading = false;
+                }
+            },
             AppCmd::RefreshedSession(session) => {
                 self.save_session(session, false);
             }

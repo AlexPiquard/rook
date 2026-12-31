@@ -1,8 +1,8 @@
 #[rustfmt::skip]
 mod config;
 mod app;
-mod client;
 mod modals;
+mod services;
 mod sidebar;
 mod threads;
 
