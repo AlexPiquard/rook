@@ -1,15 +1,20 @@
 use std::sync::LazyLock;
 
+use gettextrs::gettext;
 use relm4::adw;
+use relm4::adw::prelude::{ExpanderRowExt, PreferencesRowExt};
 use relm4::factory::FactoryVecDeque;
 use relm4::gtk;
-use relm4::gtk::prelude::{BoxExt, ListBoxRowExt, OrientableExt, WidgetExt};
+use relm4::gtk::prelude::{ListBoxRowExt, OrientableExt, WidgetExt};
 use relm4::{ComponentParts, ComponentSender, SimpleComponent};
 use rook_core::filter::Filter;
+use rook_core::session::Session;
 
+use crate::sidebar::account_row::{AccountItem, AccountRow};
 use crate::sidebar::folder_row::FolderRow;
 use crate::sidebar::sidebar_folder::SidebarFolder;
 
+mod account_row;
 mod folder_row;
 mod sidebar_folder;
 
@@ -19,6 +24,10 @@ pub static DEFAULT_FILTER: LazyLock<Filter> =
 #[derive(Debug)]
 pub(super) struct Sidebar {
     folders: FactoryVecDeque<FolderRow>,
+    accounts: FactoryVecDeque<AccountRow>,
+    // TODO: useless things here?
+    active_label: String,
+    active_initial: String,
     active_folder: SidebarFolder,
 }
 
@@ -29,8 +38,8 @@ pub(super) enum SidebarOutput {
 
 #[relm4::component(pub(super))]
 impl SimpleComponent for Sidebar {
-    type Init = ();
-    type Input = ();
+    type Init = (Vec<Session>, Option<String>);
+    type Input = (Vec<Session>, Option<String>);
     type Output = SidebarOutput;
 
     view! {
@@ -46,51 +55,22 @@ impl SimpleComponent for Sidebar {
                 set_margin_start: 12,
                 set_margin_end: 12,
 
-                #[name = "active_account_row"]
-                gtk::ListBoxRow {
-                    set_selectable: true,
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Horizontal,
-                        set_spacing: 10,
-                        set_margin_top: 8,
-                        set_margin_bottom: 8,
-                        set_margin_start: 8,
-                        set_margin_end: 8,
+                #[local_ref]
+                active_account_row -> adw::ExpanderRow {
+                    #[watch]
+                    set_title: model.active_label.as_str(),
+                    set_title_lines: 1,
 
-                        adw::Avatar {
-                            set_size: 32,
-                            set_text: Some("P"),
-                            add_css_class: "accent",
+                    add_prefix = &adw::Avatar {
+                        set_size: 32,
+                        add_css_class: "accent",
+                        #[watch]
+                        set_text: if model.active_initial.is_empty() {
+                            None
+                        } else {
+                            Some(model.active_initial.as_str())
                         },
-                        gtk::Label {
-                            set_label: "personal@gmail.com",
-                            set_halign: gtk::Align::Start,
-                            set_hexpand: true,
-                            set_ellipsize: gtk::pango::EllipsizeMode::End,
-                        }
-                    }
-                },
-                gtk::ListBoxRow {
-                    set_selectable: false,
-                    gtk::Box {
-                        set_orientation: gtk::Orientation::Horizontal,
-                        set_spacing: 10,
-                        set_margin_top: 8,
-                        set_margin_bottom: 8,
-                        set_margin_start: 8,
-                        set_margin_end: 8,
-
-                        adw::Avatar {
-                            set_size: 32,
-                            set_text: Some("W"),
-                        },
-                        gtk::Label {
-                            set_label: "work@example.com",
-                            set_halign: gtk::Align::Start,
-                            set_hexpand: true,
-                            set_ellipsize: gtk::pango::EllipsizeMode::End,
-                        }
-                    }
+                    },
                 },
             },
 
@@ -112,7 +92,7 @@ impl SimpleComponent for Sidebar {
     }
 
     fn init(
-        _params: Self::Init,
+        (sessions, active_name): Self::Init,
         root: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
@@ -127,24 +107,58 @@ impl SimpleComponent for Sidebar {
             }
         }
 
-        let model = Self {
+        let accounts: FactoryVecDeque<AccountRow> = FactoryVecDeque::builder()
+            .launch(adw::ExpanderRow::default())
+            .detach();
+
+        let mut model = Self {
             folders,
+            accounts,
+            active_label: String::new(),
+            active_initial: String::new(),
             active_folder: SidebarFolder::DEFAULT,
         };
+        model.set_accounts(sessions, active_name);
 
+        let active_account_row = model.accounts.widget().clone();
         let folders_box = model.folders.widget();
         model.select_folder(model.active_folder.clone());
         let widgets = view_output!();
 
-        widgets
-            .account_list
-            .select_row(Some(&widgets.active_account_row));
-
         ComponentParts { model, widgets }
+    }
+
+    fn update(&mut self, (sessions, active_name): Self::Input, _sender: ComponentSender<Self>) {
+        self.set_accounts(sessions, active_name);
     }
 }
 
 impl Sidebar {
+    fn set_accounts(&mut self, sessions: Vec<Session>, active_name: Option<String>) {
+        let active_id = active_name.or_else(|| sessions.first().map(|s| s.name().to_owned()));
+
+        self.active_label = active_id
+            .as_deref()
+            .and_then(|id| sessions.iter().find(|s| s.name() == id))
+            .map(|s| s.email().unwrap_or_else(|| s.name()).to_owned())
+            .unwrap_or_else(|| gettext("No account"));
+        self.active_initial = self
+            .active_label
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().collect())
+            .unwrap_or_default();
+
+        let mut guard = self.accounts.guard();
+        guard.clear();
+        for session in sessions {
+            if Some(session.name()) != active_id.as_deref() {
+                guard.push_back(AccountItem::Session(session));
+            }
+        }
+        guard.push_back(AccountItem::AddAccount);
+    }
+
     fn select_folder(&self, target: SidebarFolder) {
         if let Some(index) = self.folders.iter().position(|row| row.folder == target) {
             let list_box = self.folders.widget();

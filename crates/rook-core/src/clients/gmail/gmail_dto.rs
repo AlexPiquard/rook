@@ -174,3 +174,11 @@ impl HasId for GmailThread {
         &self.id
     }
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GmailProfile {
+    pub email_address: String,
+    pub messages_total: i64,
+    pub threads_total: i64,
+}

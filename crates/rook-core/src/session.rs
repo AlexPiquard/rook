@@ -118,6 +118,12 @@ impl SessionStore {
         self.sessions.get(name)
     }
 
+    pub fn sessions(&self) -> Vec<&Session> {
+        let mut sessions: Vec<&Session> = self.sessions.values().collect();
+        sessions.sort_by(|a, b| a.name.cmp(&b.name));
+        sessions
+    }
+
     pub fn get_mut(&mut self, name: &str) -> Option<&mut Session> {
         self.sessions.get_mut(name)
     }
@@ -138,6 +144,7 @@ impl SessionStore {
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub struct Session {
     name: String,
+    email: Option<String>,
     client_name: String,
     #[serde(skip)]
     client_id: String,
@@ -161,6 +168,7 @@ impl Session {
     ) -> Self {
         Self {
             name: Self::find_name(&client_name),
+            email: None,
             client_name,
             client_id,
             client_secret,
@@ -179,6 +187,10 @@ impl Session {
         &self.name
     }
 
+    pub fn email(&self) -> Option<&str> {
+        self.email.as_deref()
+    }
+
     pub fn client_name(&self) -> &str {
         &self.client_name
     }
@@ -194,6 +206,10 @@ impl Session {
     pub fn expire(&mut self) {
         self.refresh_token = None;
         self.expired = true;
+    }
+
+    pub(crate) fn set_email(&mut self, email: String) {
+        self.email = Some(email);
     }
 
     pub fn update(

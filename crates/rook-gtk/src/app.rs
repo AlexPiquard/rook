@@ -206,12 +206,6 @@ impl AsyncComponent for App {
             },
         );
 
-        let sidebar = Sidebar::builder()
-            .launch(())
-            .forward(sender.input_sender(), |output| match output {
-                SidebarOutput::Filter(filter) => AppMsg::SidebarFilter(filter),
-            });
-
         clients::init_http_client(*APP_NAME, *VERSION);
 
         let session_store = match SessionStore::load(glib::user_data_dir()).await {
@@ -221,6 +215,19 @@ impl AsyncComponent for App {
                 SessionStore::default(SessionStore::file_path(glib::user_data_dir()))
             }
         };
+
+        let active_account = session_store.active().map(|s| s.name().to_owned());
+        let accounts = session_store
+            .sessions()
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+
+        let sidebar = Sidebar::builder()
+            .launch((accounts, active_account))
+            .forward(sender.input_sender(), |output| match output {
+                SidebarOutput::Filter(filter) => AppMsg::SidebarFilter(filter),
+            });
 
         let threads = FactoryVecDeque::builder()
             .launch(gtk::ListBox::default())

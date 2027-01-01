@@ -3,7 +3,8 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 
 use crate::clients::gmail::gmail_dto::{
-    GmailMessage, GmailThread, LabelListResponse, MessageListResponse, ThreadListResponse,
+    GmailMessage, GmailProfile, GmailThread, LabelListResponse, MessageListResponse,
+    ThreadListResponse,
 };
 use crate::clients::{ClientError, MailClient, get_client};
 use crate::filter::Filter;
@@ -317,23 +318,31 @@ impl MailClient for GmailClient {
 
         let access_token = token.access_token().secret().clone();
         let refresh_token = token.refresh_token().map(|t| t.secret().clone());
-        if let Some(mut session) = session {
+
+        let mut session = if let Some(mut session) = session {
             session.update(
                 client_id.to_string(),
                 client_secret.to_string(),
                 access_token,
                 refresh_token,
             );
-            Ok(session)
+            session
         } else {
-            Ok(Session::new(
+            Session::new(
                 self.client_name().to_string(),
                 client_id.to_string(),
                 client_secret.to_string(),
                 access_token,
                 refresh_token,
-            ))
-        }
+            )
+        };
+
+        let profile_url = "https://gmail.googleapis.com/gmail/v1/users/me/profile".to_string();
+        let body = self.get(&session, profile_url).await?;
+        let parsed: GmailProfile = serde_json::from_str(&body)?;
+        session.set_email(parsed.email_address);
+
+        Ok(session)
     }
 }
 
