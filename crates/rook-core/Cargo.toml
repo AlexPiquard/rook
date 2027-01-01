@@ -9,7 +9,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-anyhow = { workspace = true }
 async-trait = "0.1.92"
 chrono = { workspace = true, features = ["serde"] }
 oauth2 = "5.0.0"
